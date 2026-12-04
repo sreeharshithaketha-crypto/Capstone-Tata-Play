@@ -15,10 +15,8 @@ Computes, per subscriber, three recharge features as of the snapshot date
 
 Subscribers with no recharge rows get 0 for both counts.
 """
-import os
 import sqlite3
 
-import numpy as np
 import pandas as pd
 
 SNAP = "2026-03-31"

@@ -11,11 +11,9 @@ recommendations are my own interpretation — there's no single "right" answer.
 
 Run:  python src/part_c.py
 """
-import json
 import os
 import sys
 
-import joblib
 import numpy as np
 import pandas as pd
 from sklearn.cluster import KMeans
@@ -126,7 +124,9 @@ def main():
     # 2. New subscriber assignment by hand
     # ===============================================================
     print("\n--- NEW SUBSCRIBER ASSIGNMENT (by hand) ---")
-    new_sub = np.array([[4.0, 15.0, 520.0]])  # tenure 4, hours 15, recharge 520
+    new_sub = pd.DataFrame(
+        [[4.0, 15.0, 520.0]], columns=CLUSTER_COLS
+    )  # tenure 4, hours 15, recharge 520
     new_sub_scaled = scaler_c.transform(new_sub)
     # Hand computation: Euclidean distance to every centroid
     centroids = km_final.cluster_centers_
@@ -165,7 +165,7 @@ def main():
             val = corr.loc[cols[i], cols[j]]
             if abs(val) > 0.9:
                 high_pairs.append((cols[i], cols[j], val))
-    print(f"\nPairs with |correlation| > 0.9:")
+    print("\nPairs with |correlation| > 0.9:")
     for a, b, v in high_pairs:
         print(f"  {a} – {b}: {v:.3f}")
 
@@ -229,11 +229,10 @@ def main():
     print("\n--- LASSO ZERO COEFFICIENTS ---")
     lasso_pipe = results["Lasso"]["pipe"]
     lasso_model = lasso_pipe.named_steps["model"]
-    scaler_s = lasso_pipe.named_steps["scaler"]
     # Coefficients are on standardised data
     coefs = lasso_model.coef_
     zero_feats = [f for f, c in zip(SPEND_FEATURES, coefs) if c == 0.0]
-    print(f"  Lasso coefficients (on standardised data):")
+    print("  Lasso coefficients (on standardised data):")
     for f, c in zip(SPEND_FEATURES, coefs):
         mark = "  <-- ZERO" if c == 0.0 else ""
         print(f"    {f}: {c:.6f}{mark}")
@@ -264,7 +263,7 @@ def main():
 
     lr_std = float(np.std(lr_coefs, ddof=0))
     ridge_std = float(np.std(ridge_coefs, ddof=0))
-    print(f"  Coefficient of hours_watched_per_week across 5 subsamples:")
+    print("  Coefficient of hours_watched_per_week across 5 subsamples:")
     for k in range(5):
         print(f"    k={k}: LR={lr_coefs[k]:.4f} Ridge(30)={ridge_coefs[k]:.4f}")
     print(f"  Population std (ddof=0): LR={lr_std:.4f} Ridge={ridge_std:.4f}")

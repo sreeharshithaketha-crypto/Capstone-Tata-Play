@@ -14,7 +14,6 @@ the default 0.5.
 Run:  python src/part_b.py
 """
 import os
-import sqlite3
 import sys
 
 import joblib
@@ -34,7 +33,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from features import (  # noqa: E402
     NUMERIC_FEATURES,
     CATEGORICAL_FEATURES,
-    TARGET,
     build_model_frame,
     build_recharge_features,
 )
@@ -42,7 +40,6 @@ from features import (  # noqa: E402
 CLEAN = os.path.join("data", "clean")
 DB = os.path.join("data", "tataplay.db")
 OUT = os.path.join("outputs")
-SNAP = "2026-03-31"
 
 # Costs (INR): missing a churner who leaves = 1200; needless offer = 300.
 COST_MISS = 1200
@@ -159,9 +156,10 @@ def main():
     scaler = num_pipe.named_steps["scaler"]
     tenure_idx = NUMERIC_FEATURES.index("tenure_months")
     scaler_mean_tenure = float(scaler.mean_[tenure_idx])
-    full_mean_tenure = float(X_train["tenure_months"].mean())
+    full_mean_tenure = float(subs["tenure_months"].mean())
     print(f"  learned median age: {median_age}")
-    print(f"  scaler mean tenure: {scaler_mean_tenure:.2f} vs full-data train mean {full_mean_tenure:.2f}")
+    print(f"  scaler mean tenure: {scaler_mean_tenure:.2f} (training rows) "
+          f"vs full-data mean {full_mean_tenure:.2f} (all {len(subs)} rows)")
 
     # Confirm no missing values remain
     print(f"  missing after transform (train): {int(np.isnan(X_train_t).sum())}")
@@ -177,7 +175,6 @@ def main():
     X_leak_val["closure_request_logged"] = subs.loc[X_val.index, "closure_request_logged"].values
     X_leak_val["next_cycle_recharge_inr"] = subs.loc[X_val.index, "next_cycle_recharge_inr"].values
 
-    leak_feats = NUMERIC_FEATURES + CATEGORICAL_FEATURES + ["closure_request_logged", "next_cycle_recharge_inr"]
     leak_cat = CATEGORICAL_FEATURES + ["closure_request_logged"]
     leak_num = NUMERIC_FEATURES + ["next_cycle_recharge_inr"]
 
@@ -210,8 +207,7 @@ def main():
 
     # --------------------------------------------------------------- baseline + simple models
     print("\n--- BASELINE AND SIMPLE MODELS (validation) ---")
-    y_maj = np.ones_like(y_val)  # always "stays" = 0? majority class is 0 (stays)
-    # majority class: churned=0 is majority (78.58%), so always predict 0
+    # Majority class: churned=0 is 78.58% of the validation set, so always predict 0.
     y_maj = np.zeros_like(y_val)
     base_acc = accuracy_score(y_val, y_maj)
     base_f1 = f1_score(y_val, y_maj, pos_label=1, zero_division=0)
@@ -262,7 +258,7 @@ def main():
     lr_grid = GridSearchCV(lr_pipe, {"clf__C": [0.01, 0.1, 1, 10, 100]},
                            cv=cv, scoring="f1")
     lr_grid.fit(X_train, y_train)
-    print(f"  LogisticRegression: combinations=5, fits=25")
+    print("  LogisticRegression: combinations=5, fits=25")
     print(f"    best C={lr_grid.best_params_['clf__C']} "
           f"mean CV F1={lr_grid.best_score_:.3f} std={lr_grid.cv_results_['std_test_score'][lr_grid.best_index_]:.3f}")
 
@@ -300,14 +296,6 @@ def main():
 
     # Select model using validation cost (not test result)
     selected_name = "random_forest" if rf_cost <= lr_cost else "logistic_regression"
-    if selected_name == "random_forest":
-        selected_pipe = rf_grid
-        selected_thr = rf_thr
-        selected_val_prob = rf_val_prob
-    else:
-        selected_pipe = lr_grid
-        selected_thr = lr_thr
-        selected_val_prob = lr_val_prob
     print(f"  Selected model (by validation cost): {selected_name}")
 
     # --------------------------------------------------------------- test-set evaluation (once)
@@ -339,13 +327,11 @@ def main():
     print(f"    TN={rf_tn} FP={rf_fp} FN={rf_fn} TP={rf_tp}")
     print(f"    precision={float(rf_prec[0]):.3f} recall={float(rf_rec[0]):.3f} F1={float(rf_f1[0]):.3f} cost=INR {rf_test_cost:,}")
 
-    # Select model using validation cost (not test result)
-    selected_name = "random_forest" if rf_cost <= lr_cost else "logistic_regression"
+    # Assign the selected model's test results (selection was made on validation)
     if selected_name == "random_forest":
         selected_pipe = rf_grid
         selected_thr = rf_thr
         selected_test_prob = rf_test_prob
-        selected_test_pred = rf_test_pred
         selected_test_cost = rf_test_cost
         selected_tn, selected_fp, selected_fn, selected_tp = rf_tn, rf_fp, rf_fn, rf_tp
         selected_prec, selected_rec, selected_f1 = rf_prec[0], rf_rec[0], rf_f1[0]
@@ -353,12 +339,9 @@ def main():
         selected_pipe = lr_grid
         selected_thr = lr_thr
         selected_test_prob = lr_test_prob
-        selected_test_pred = lr_test_pred
         selected_test_cost = lr_test_cost
         selected_tn, selected_fp, selected_fn, selected_tp = lr_tn, lr_fp, lr_fn, lr_tp
         selected_prec, selected_rec, selected_f1 = lr_prec[0], lr_rec[0], lr_f1[0]
-    print(f"\n  Selected model (by validation cost): {selected_name}")
-
     print(f"\n  Selected model ({selected_name}) threshold={selected_thr:.2f}")
     print(f"  TN={selected_tn} FP={selected_fp} FN={selected_fn} TP={selected_tp}")
     print(f"  precision={float(selected_prec):.3f} recall={float(selected_rec):.3f} F1={float(selected_f1):.3f} cost=INR {selected_test_cost:,}")
@@ -373,26 +356,30 @@ def main():
     print(f"  Bars: cost<=60% no-action={selected_test_cost <= 0.60*cost_no_action}, recall>=0.55={float(selected_rec) >= 0.55}, F1>=0.50={float(selected_f1) >= 0.50} -> {'PASS' if bars_ok else 'FAIL'}")
 
     # --------------------------------------------------------------- feature importance + LR coefficients
+    # Print both models so the README can report what each one learned, even
+    # though only one is selected for the final alerts.
     print("\n--- FEATURE IMPORTANCE / COEFFICIENTS ---")
-    if selected_name == "random_forest":
-        rf_best = selected_pipe.best_estimator_
-        rf_clf = rf_best.named_steps["clf"]
-        importances = rf_clf.feature_importances_
-        names = feature_names_out
-        imp_order = np.argsort(importances)[::-1][:5]
-        print("  Top 5 random-forest features:")
-        for idx in imp_order:
-            print(f"    {names[idx]}: {importances[idx]:.4f}")
-    else:
-        lr_best = selected_pipe.best_estimator_
-        lr_clf = lr_best.named_steps["clf"]
-        coef = lr_clf.coef_[0]
-        names = feature_names_out
-        coef_order = np.argsort(np.abs(coef))[::-1]
-        print("  Logistic-regression coefficients (largest |coef| first):")
-        for idx in coef_order[:8]:
-            sign = "+" if coef[idx] > 0 else "−"
-            print(f"    {names[idx]}: {coef[idx]:+.3f} ({sign})")
+    rf_best = rf_grid.best_estimator_
+    rf_clf = rf_best.named_steps["clf"]
+    importances = rf_clf.feature_importances_
+    imp_order = np.argsort(importances)[::-1][:5]
+    print("  Top 5 random-forest features:")
+    for idx in imp_order:
+        print(f"    {feature_names_out[idx]}: {importances[idx]:.4f}")
+
+    lr_best = lr_grid.best_estimator_
+    lr_clf = lr_best.named_steps["clf"]
+    coef = lr_clf.coef_[0]
+    coef_order = np.argsort(np.abs(coef))[::-1][:8]
+    print("  Tuned logistic-regression coefficients (largest |coef| first):")
+    for idx in coef_order:
+        print(f"    {feature_names_out[idx]}: {coef[idx]:+.3f}")
+
+    # These three are the numeric coefficients the README discusses.
+    print("  Selected numeric LR coefficients:")
+    for name in ["num__support_calls_90d", "num__tenure_months", "num__n_failed_6m"]:
+        idx = list(feature_names_out).index(name)
+        print(f"    {name}: {coef[idx]:+.3f}")
 
     # --------------------------------------------------------------- persist model
     model_path = os.path.join(OUT, "churn_model.joblib")

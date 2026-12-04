@@ -1,16 +1,15 @@
 # Requirements for the Tata Play Subscriber Retention & Support Copilot capstone
-# Python 3.11 or 3.12
-# Reference library versions from the assignment brief:
-# pandas 3.1.1, numpy 2.4.6, scikit-learn 1.9.1, pydantic 2.14.4,
-# langchain-core 1.8.4, chromadb 1.5.9, sentence-transformers 6.3.0,
-# joblib 1.6.0, requests 2.34.2
+# Python 3.12.10 (the brief allows 3.11 or 3.12)
+# Versions used for the committed outputs. The brief's reference versions were
+# numpy 2.4.6 and langchain-core 1.8.4; this run used newer releases, which the
+# brief allows as long as the README states them.
 
 pandas==3.1.1
-numpy==2.4.6
+numpy==2.5.5
 scikit-learn==1.9.1
 joblib==1.6.0
 pydantic==2.14.4
-langchain-core==1.8.4
+langchain-core==1.9.0
 chromadb==1.5.9
 sentence-transformers==6.3.0
 requests==2.34.2

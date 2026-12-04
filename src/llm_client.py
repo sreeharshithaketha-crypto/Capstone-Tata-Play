@@ -34,11 +34,13 @@ def _live_request(url, headers, payload):
     import requests  # imported lazily so the offline path never needs it
 
     api_key = os.environ.get("LLM_API_KEY", "")
+    # The environment key must win over the dummy offline header.
     live_headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
+        k: v for k, v in (headers or {}).items()
+        if k.lower() != "authorization"
     }
-    live_headers.update(headers or {})
+    live_headers.setdefault("Content-Type", "application/json")
+    live_headers["Authorization"] = f"Bearer {api_key}"
     return requests.post(url, headers=live_headers, json=payload, timeout=60)
 
 
@@ -113,6 +115,7 @@ def call_llm(messages, temperature=0.0, max_tokens=300):
 
 def _live_call_with_retries(url, headers, payload):
     """Same retry logic as the offline path, but against a real endpoint."""
+    global _retry_count
     attempt = 0
     while True:
         resp = _live_request(url, headers, payload)

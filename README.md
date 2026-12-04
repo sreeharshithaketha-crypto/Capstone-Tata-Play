@@ -2,118 +2,147 @@
 
 ## Overview
 
-This is my capstone project for the Tata Play Subscriber Retention & Support Copilot. I built it as one Python repository in four parts. All the data is synthetic and fictional — the Tata Play name is just used to frame the scenario.
+This is my capstone project for the Tata Play Subscriber Retention & Support Copilot. I built it as one Python repository in four parts. The data is synthetic and fictional; the Tata Play name is only the business frame for the exercise. Every language-model call goes through the supplied offline `mock_llm.py`, so the project needs no API key, no account, no network and no money. The only model download is the free `all-MiniLM-L6-v2` embedding model used in Part D.
 
-Here is what each part does:
+**Part A — Data Foundation.** The raw subscriber and recharge exports contain duplicates, inconsistent city spellings, impossible ages and text where numbers belong. I audited the raw files, cleaned them with pandas, saved three clean tables, loaded them into SQLite and wrote four SQL queries (including two window-function queries).
 
-**Part A — Data Foundation:** The raw subscriber and recharge exports are messy — they have duplicates, inconsistent city spellings, impossible ages, and text where numbers should be. I audited the raw files, cleaned them up, and stored everything in a SQLite database.
+**Part B — Churn Prediction.** I built a model that predicts which subscribers will cancel in April 2026. I excluded two leakage columns, split the data before fitting any preprocessing, chose the alert threshold by what mistakes cost, and evaluated the test set once.
 
-**Part B — Churn Prediction:** I built a model that predicts which subscribers will cancel in April 2026. I was careful to avoid data leakage (columns that only exist after a subscriber has already decided to leave), used proper train/validation/test splits, and picked an alert threshold based on what mistakes actually cost instead of just using the default 0.5.
+**Part C — Segments and Revenue at Risk.** I clustered subscribers with K-means, built a next-cycle spend model with Linear/Ridge/Lasso regression, and ranked the 15 test subscribers whose revenue is most at risk.
 
-**Part C — Segments and Revenue at Risk:** I grouped subscribers into segments using K-means clustering, built a model to predict next-cycle recharge amounts, and ranked the top 15 subscribers whose revenue is most at risk.
+**Part D — Support Copilot.** I built an offline LLM pipeline that classifies support tickets, extracts structured ticket records with Pydantic validation and retry, answers policy questions with retrieval over ChromaDB, and writes validated retention briefs for the Part C priority list.
 
-**Part D — Support Copilot:** I built an offline language-model pipeline that classifies support tickets, extracts ticket details with Pydantic validation and retry, answers policy questions using retrieval over ChromaDB, and writes Pydantic-validated retention briefs for at-risk subscribers.
-
-All LLM calls go through `mock_llm.py` (supplied, offline) — no API key, no network, no paid service.
+The four parts connect: Part A produces the clean tables and database; Part B consumes them and saves the churn model and test scores; Part C consumes the clean subscribers and Part B's test scores; Part D reads the database, the saved churn model, the segment file and the priority list.
 
 ## Reproduce
 
-Run these commands in order from a clean clone with a fresh virtual environment:
+Run these commands in order from a clean clone. I used Python 3.12.10 on Windows. The same commands work on macOS/Linux with the `source` activation line.
 
 ```bash
-# 1. Create and activate a virtual environment
+# 1. Create the virtual environment
 python -m venv .venv
-# Windows: .venv\Scripts\activate
-# macOS/Linux: source .venv/bin/activate
 
-# 2. Install the allowed libraries
-pip install -r requirements.txt
+# 2. Activate it
+# Windows PowerShell:
+.venv\Scripts\Activate.ps1
+# Windows cmd:
+# .venv\Scripts\activate.bat
+# macOS/Linux:
+# source .venv/bin/activate
 
-# 3. Generate the raw synthetic data (run once)
+# 3. Install the allowed libraries
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+
+# 4. Generate the raw synthetic data (run once)
 python generate_data.py
 # Expected last line:
 #   generated: subscribers=2415 recharges_raw=13055 tickets=150 policy_files=5
 
-# 4. Part A — audit, clean, store, query
+# 5. Part A — audit, clean, store and query
 python src/part_a.py
 
-# 5. Part B — churn prediction
+# 6. Part B — churn model and test scores
 python src/part_b.py
 
-# 6. Part C — segments, spend model, revenue at risk
+# 7. Part C — segments, spend model and revenue at risk
 python src/part_c.py
 
-# 7. Part D — support copilot
+# 8. Part D — classifier, extraction, policy assistant and retention briefs
 python src/part_d.py
+
+# 9. Prove the copilot retry path (optional, but it is the evidence in Part D)
+python tests/test_copilot_retry.py
 ```
 
-Library versions used: pandas 3.1.1, numpy 2.4.6, scikit-learn 1.9.1,
-joblib 1.6.0, pydantic 2.14.4, langchain-core 1.8.4, chromadb 1.5.9,
-sentence-transformers 6.3.0, requests 2.34.2, Python 3.12.
+`generate_data.py` writes `data/raw/` and `data/policies/`. Those two folders are generated, so they are not committed; step 4 recreates them. The committed artefacts are `data/clean/*.csv`, `data/tataplay.db` and the files in `outputs/`.
 
-## Part A — Data Foundation: Audit, Clean, Store, Query
+Library versions used for the committed results: Python 3.12.10, pandas 3.1.1, numpy 2.5.5, scikit-learn 1.9.1, joblib 1.6.0, pydantic 2.14.4, langchain-core 1.9.0, chromadb 1.5.9, sentence-transformers 6.3.0 and requests 2.34.2. `sentence-transformers` installed torch 2.15.0 as a dependency. The brief's reference run used numpy 2.4.6 and langchain-core 1.8.4; the brief allows newer versions if the README says which were used, and all counts, sums and mock outputs below match the references exactly. Estimator values are within the stated tolerances.
 
-### What the raw data looked like
+## Part A
 
-I started by looking at `subscribers.csv` and `recharges.csv` to understand what needed fixing.
+### Data Foundation: Audit, Clean, Store, Query
 
-**subscribers.csv** had 2,415 rows and 17 columns. Problems I found:
-- 15 exact duplicate rows
-- 2,400 distinct subscriber IDs (so 15 duplicates)
-- 99 blank age values
-- 6 impossible ages (values like 0, -1, 150, 999)
-- 116 blank payment_mode values
-- 22 different ways of writing city names (e.g., "Bombay", "Madras", "New Delhi", "BENGALURU ")
-- 6 different auto_renew spellings (e.g., "Y", "yes", "N", "no")
-- 516 missing next_cycle_recharge_inr values
+#### Raw audit
 
-**recharges.csv** had 13,055 rows and 6 columns:
-- 60 exact duplicate rows
-- 12,995 distinct recharge IDs
-- 366 amount_inr values written as text (like "INR 498" instead of just "498")
-- 6 different status spellings (e.g., "SUCCESS", "Success", "FAILED")
-- 10 rows for subscriber IDs that don't exist in the subscriber list
+`subscribers.csv` has shape (2,415, 17). The dtype and missing-value table below is what pandas reported on the raw file. `str` is pandas' string dtype.
 
-### How I cleaned it
+| Column | dtype | Missing | Missing % |
+|---|---|---|---|
+| subscriber_id | str | 0 | 0.0% |
+| city | str | 0 | 0.0% |
+| plan_id | str | 0 | 0.0% |
+| tenure_months | int64 | 0 | 0.0% |
+| age | float64 | 99 | 4.1% |
+| payment_mode | str | 116 | 4.8% |
+| auto_renew | str | 0 | 0.0% |
+| add_on_count | int64 | 0 | 0.0% |
+| monthly_recharge_inr | int64 | 0 | 0.0% |
+| hours_watched_per_week | float64 | 0 | 0.0% |
+| hd_hours_per_week | float64 | 0 | 0.0% |
+| sports_hours_per_week | float64 | 0 | 0.0% |
+| channels_watched | int64 | 0 | 0.0% |
+| support_calls_90d | int64 | 0 | 0.0% |
+| closure_request_logged | str | 0 | 0.0% |
+| next_cycle_recharge_inr | float64 | 516 | 21.4% |
+| churned | int64 | 0 | 0.0% |
 
-I didn't fill in any missing values in this part. Missing values (age, payment_mode) stay blank because imputation belongs in Part B's modeling pipeline, after the train/test split — that way no test data can leak back into training.
+`recharges.csv` has shape (13,055, 6). Every raw column is text at this stage, including `amount_inr` and `recharge_date`.
 
-**Cleaning subscribers:**
-- Removed 15 exact duplicate rows → 2,400 rows remain
-- Standardised city names to exactly 7 cities: trimmed spaces, ignored case, and mapped aliases (Bangalore→Bengaluru, Bombay→Mumbai, Madras→Chennai, Calcutta→Kolkata, New Delhi→Delhi, Hyd→Hyderabad). 899 city values were re-mapped from non-standard spellings.
-- Mapped auto_renew to just Yes or No. 699 auto_renew values were re-mapped from variants like "Y", "yes", "N", "no".
-- Turned every age outside 10–100 into a missing value (6 values changed)
+| Column | dtype | Missing | Missing % |
+|---|---|---|---|
+| recharge_id | str | 0 | 0.0% |
+| subscriber_id | str | 0 | 0.0% |
+| recharge_date | str | 0 | 0.0% |
+| amount_inr | str | 0 | 0.0% |
+| status | str | 0 | 0.0% |
+| channel | str | 0 | 0.0% |
 
-After cleaning:
-- City counts: Mumbai 524, Delhi 436, Chennai 391, Bengaluru 386, Hyderabad 262, Pune 245, Kolkata 156
-- auto_renew: No 1,355 / Yes 1,045
-- Missing age: 104 (99 original blanks + 5 from impossible ages), missing payment_mode: 114 (116 original blanks minus 2 that got filled during duplicate removal)
-- 514 churned subscribers (21.42%)
+The specific audit figures match the brief exactly:
 
-**Cleaning recharges:**
-- Removed 60 exact duplicate rows → 12,995 remain
-- Removed 10 orphan rows (subscriber not in subscriber list) → 12,985 remain
-- Lower-cased all status values
-- Converted amount_inr to numbers; rebuilt 364 text amounts from each subscriber's monthly_recharge_inr
-- Parsed recharge_date as a proper date
+- **Subscribers:** 2,415 rows, 15 exact duplicate rows, 2,400 distinct `subscriber_id`, 99 blank `age`, 6 `age` values outside 10–100, 116 blank `payment_mode`, 22 distinct raw city spellings, 6 distinct raw `auto_renew` spellings, 516 blank `next_cycle_recharge_inr`.
+- **Recharges:** 13,055 rows, 60 exact duplicate rows, 12,995 distinct `recharge_id`, 366 `amount_inr` values that are not plain numbers, 6 distinct raw `status` spellings, 10 rows whose `subscriber_id` does not exist in `subscribers.csv`.
 
-After cleaning:
-- Status: success 11,442 / failed 1,422 / pending 121
-- Total successful recharge amount: INR 6,457,573
+#### Cleaning rules and counts
 
-### Clean outputs
+I did **not** fill any missing value in Part A. Imputation belongs inside the Part B pipeline after the train/validation/test split, so no test row can influence the imputer or scaler.
 
-- `data/clean/subscribers.csv` (2,400 rows)
-- `data/clean/recharges.csv` (12,985 rows)
-- `data/clean/plans.csv` (6 rows, copied unchanged)
-- `data/tataplay.db` — SQLite database with tables `subscribers`, `recharges`, `plans`
+**Subscribers:**
 
-### SQL query results (`sql/queries.sql`)
+- Removed 15 exact duplicate rows, leaving 2,400 rows.
+- Standardised `city` to exactly seven cities by trimming spaces, ignoring case and mapping the aliases (Bangalore → Bengaluru, Bombay → Mumbai, Madras → Chennai, Calcutta → Kolkata, New Delhi → Delhi, Hyd → Hyderabad). This changed **892** values on the 2,400 deduplicated rows.
+- Mapped `auto_renew` to Yes / No. This changed **695** values. The final counts are No 1,355 / Yes 1,045, with 0 missing.
+- Turned every `age` outside 10–100 into a missing value. The raw file had 99 blanks and 6 impossible ages. After duplicate removal, 98 blanks remained (one blank was in a duplicate row) and all 6 impossible ages remained, so the final missing count is **104**.
+- `payment_mode` had 116 raw blanks; after duplicate removal **114** remained. They were not filled.
+- The cleaned table has **514 churned subscribers (21.42%)**.
 
-**Q1 — Revenue by plan** (INNER JOIN on successful recharges):
+The final city counts are Mumbai 524, Delhi 436, Chennai 391, Bengaluru 386, Hyderabad 262, Pune 245 and Kolkata 156.
+
+**Recharges:**
+
+- Removed 60 exact duplicate rows, leaving 12,995 rows.
+- Removed 10 rows whose subscriber was not in the subscriber table, leaving **12,985** rows.
+- Lower-cased `status`, which changed **5,099** values and reduced 6 raw spellings to three statuses.
+- Converted `amount_inr` to numbers. The raw file had **366** values that were not plain numbers (for example `INR 498`). Two of those rows were removed by the duplicate/orphan steps, so **364** values were rebuilt from each subscriber's `monthly_recharge_inr`.
+- Parsed `recharge_date` as a date: **12,985 rows, 0 failures**.
+- Final status counts: success 11,442, failed 1,422, pending 121.
+- Total successful recharge amount: **INR 6,457,573**.
+
+#### Clean outputs
+
+- `data/clean/subscribers.csv` — 2,400 rows.
+- `data/clean/recharges.csv` — 12,985 rows.
+- `data/clean/plans.csv` — 6 rows, copied unchanged.
+- `data/tataplay.db` — SQLite database with tables `subscribers`, `recharges` and `plans`.
+
+#### SQL query results
+
+The four queries are in `sql/queries.sql`. Q1 uses only successful recharges.
+
+**Q1 — revenue by plan:**
 
 | plan_name | total_revenue | avg_revenue | subscriber_count |
-|---|---|---|---|
+|---|---:|---:|---:|
 | Premium | 1,471,199 | 860.35 | 339 |
 | Standard | 1,323,622 | 492.60 | 559 |
 | Standard HD | 1,283,471 | 645.61 | 407 |
@@ -121,111 +150,125 @@ After cleaning:
 | Basic | 782,554 | 326.61 | 493 |
 | Basic Lite | 334,329 | 224.83 | 298 |
 
-I double-checked this with a pandas groupby and it matched.
+I confirmed one row with a pandas groupby: Premium total 1,471,199, average 860.35, 339 distinct subscribers. It matches the SQL result.
 
-**Q2 — Subscribers who never successfully recharged:** 76 subscribers, and 68 of them have tenure_months = 0 (they joined this month). An INNER JOIN would silently hide these 76 because it requires a match in both tables — subscribers with zero successful recharges have no matching recharge row, so they'd just disappear from the results.
+**Q2 — subscribers who never successfully recharged:** **76** subscribers, of whom **68** have `tenure_months = 0`. An INNER JOIN would silently hide these 76 because an INNER JOIN keeps only rows with a matching successful recharge; these subscribers have no such row, so they would disappear. The LEFT JOIN plus `WHERE r.recharge_id IS NULL` keeps them.
 
-**Q3 — Ranking within a city:** I used RANK(), DENSE_RANK(), and ROW_NUMBER() side by side, partitioned by city and ordered by total recharge amount.
+**Q3 — ranking within a city:** I totalled successful recharge amounts per subscriber and put RANK(), DENSE_RANK() and ROW_NUMBER() side by side, partitioned by city and ordered by total descending.
 
-- Subscribers with RANK() = 1: Bengaluru 10, Chennai 10, Delhi 5, Hyderabad 5, Kolkata 2, Mumbai 6, Pune 4
-- ROW_NUMBER() = 1 is always exactly 1 per city (it breaks ties by subscriber_id)
-- Kolkata first four rows: TP00074 (6,876; ranks 1/1/1), TP00917 (6,876; 1/1/2), TP00143 (6,582; 3/2/3), TP01355 (6,582; 3/2/4)
+| City | Subscribers with RANK() = 1 |
+|---|---:|
+| Bengaluru | 10 |
+| Chennai | 10 |
+| Delhi | 5 |
+| Hyderabad | 5 |
+| Kolkata | 2 |
+| Mumbai | 6 |
+| Pune | 4 |
 
-For "the top spender per city," I would use RANK() because it correctly handles ties — multiple subscribers can share the top rank. DENSE_RANK() and ROW_NUMBER() would give a different list.
+`ROW_NUMBER() = 1` is always exactly one row per city because it breaks ties by `subscriber_id`.
 
-**Q4 — Running total for subscriber TP00010** (5 successful recharges):
+Kolkata's first four rows:
+
+| subscriber_id | total_amount | RANK | DENSE_RANK | ROW_NUMBER |
+|---|---:|---:|---:|---:|
+| TP00074 | 6,876 | 1 | 1 | 1 |
+| TP00917 | 6,876 | 1 | 1 | 2 |
+| TP00143 | 6,582 | 3 | 2 | 3 |
+| TP01355 | 6,582 | 3 | 2 | 4 |
+
+For "the top spender per city" I would use **ROW_NUMBER()**, because the request is one row per city and ROW_NUMBER gives exactly that. RANK() and DENSE_RANK() both keep ties at rank 1, so Bengaluru returns 10 rows and Mumbai returns 6; that is not one top spender per city. The two functions differ only after a tie: RANK leaves a gap (1, 1, 3) while DENSE_RANK does not (1, 1, 2), and neither breaks the tie. If the business wanted *all* tied top spenders, RANK() would be the right choice instead.
+
+**Q4 — running total for TP00010:** 5 successful recharges, running total ends at **2,490**.
 
 | recharge_id | recharge_date | amount_inr | running_total |
-|---|---|---|---|
+|---|---|---:|---:|
 | R000053 | 2025-10-15 | 498 | 498 |
 | R000055 | 2025-12-15 | 498 | 996 |
 | R000056 | 2026-01-15 | 498 | 1,494 |
 | R000057 | 2026-02-15 | 498 | 1,992 |
 | R000058 | 2026-03-13 | 498 | 2,490 |
 
-Running total ends at 2,490.
+## Part B
 
-No missing value was filled in Part A.
+### Churn Prediction You Can Trust
 
-## Part B — Churn Prediction You Can Trust
-
-### Problem framing
+#### Problem framing
 
 | Question | Answer |
 |---|---|
-| What decision does the prediction drive? | Which subscribers to target with retention offers before they cancel in April 2026 |
-| Who acts and what do they do differently? | The retention desk offers targeted deals (discounts, add-ons, grace extensions) to high-risk subscribers instead of treating all subscribers the same |
-| Target column | `churned` (1 = cancelled in April 2026, 0 = stayed) |
-| Target type | Category (binary) |
-| Cost of a wrong prediction | Missing a churner costs INR 1,200 (lost revenue); offering a deal to a stayer costs INR 300 (needless offer) |
+| What decision does the prediction drive? | Which subscribers the retention desk should contact before they cancel in April 2026 |
+| Who acts, and what do they do differently? | The retention desk offers a targeted deal to high-risk subscribers and leaves low-risk subscribers alone, instead of treating every subscriber the same |
+| Exact target column | `churned` (1 = cancelled in April 2026, 0 = stayed) |
+| Is the target a number, a category or absent? | A binary category; it is present for every training row |
+| What does a wrong prediction cost? | Missing a churner costs INR 1,200 in lost revenue; offering a deal to a subscriber who would have stayed costs INR 300 |
 
-Class balance: 514 of 2,400 subscribers churned (21.42%).
+Class balance: **514 of 2,400 subscribers churned (21.42%)**.
 
-### Building the model table
+#### Modelling table and leakage
 
-I joined each subscriber with three recharge features computed as of 2026-03-31, using only recharges from the last 6 months:
+I joined three recharge features to each subscriber, computed from the clean recharges in the six-month window **2025-10-01 to 2026-03-31**:
 
-- `n_success_6m`: successful recharges in the last 6 months
-- `n_failed_6m`: failed recharges in the last 6 months
-- `recency_days`: days since last successful recharge (missing if there is none)
+- `n_success_6m` — number of successful recharges in the window.
+- `n_failed_6m` — number of failed recharges in the window.
+- `recency_days` — days from 2026-03-31 to the last successful recharge, missing when there is none.
 
-That gives 12 numeric features and 4 categorical features (city, plan_id, payment_mode, auto_renew).
+Subscribers with no recharge rows get 0 for both counts; `recency_days` is missing for **76** subscribers. The modelling table has 2,400 rows and 16 features: 12 numeric and 4 categorical (`city`, `plan_id`, `payment_mode`, `auto_renew`).
 
-I deliberately left out `closure_request_logged` and `next_cycle_recharge_inr` because they are leakage columns — they are only known after a subscriber has already decided to leave, so they can't be used for prediction.
+I excluded two columns from every final model:
 
-`recency_days` is missing for 76 subscribers who have no recharge history. Subscribers with no recharge rows get 0 for both n_success_6m and n_failed_6m.
+- `closure_request_logged` — recorded when a subscriber asks to close the account, which is effectively the outcome.
+- `next_cycle_recharge_inr` — recorded after the April decision, so it is not known at prediction time.
 
-### Train/validation/test split
+Keeping either one would make the model look accurate for the wrong reason.
 
-I split 20% for the test set first, then split the remaining 80% into train and validation:
+#### Split and preprocessing
+
+I split the test set first (20%), then split the remaining 80% into training and validation (25% of the remainder for validation). That gives a 60/20/20 split:
 
 | Set | Rows | Churners |
-|---|---|---|
+|---|---:|---:|
 | Train | 1,440 | 308 |
 | Validation | 480 | 103 |
 | Test | 480 | 103 |
 
-Train is for fitting models, validation is for picking models and thresholds, and test is used only once at the end — no imputer, scaler, encoder, or threshold search ever saw test rows.
+Training rows fit the models and the preprocessing. Validation rows choose the model and the alert threshold. The test set is transformed once with the already-fitted preprocessing and evaluated once at the end. No imputer, scaler, encoder or threshold search saw a test row.
 
-### Proving leakage matters
+The preprocessing is one `ColumnTransformer`:
 
-I trained a RandomForest twice — once with the two leakage columns added, once without:
+- Numeric columns: `SimpleImputer(strategy="median")` then `StandardScaler`.
+- Categorical columns: `SimpleImputer(strategy="most_frequent")` then `OneHotEncoder(handle_unknown="ignore")`.
+
+It produces **31** output columns. The learned median age is **38.0**. The scaler's mean tenure is **22.65** on the 1,440 training rows, while the mean over all 2,400 rows is **22.46**; the small difference is expected because the scaler only saw the training sample. There are 0 missing values after the transform on train, validation and test.
+
+#### Leakage experiment
+
+I trained the same RandomForest twice on the validation set, once with the two leakage columns added and once without them:
 
 | Configuration | Accuracy | Churn F1 |
-|---|---|---|
+|---|---:|---:|
 | With leakage columns | 0.983 | 0.961 |
 | Without leakage columns | 0.823 | 0.514 |
 
-With leakage, accuracy looks amazing (0.983) but it's fake — the leakage columns practically tell the model the answer since they're recorded while the subscriber is leaving. Without them, the real performance is much more honest. This is why I excluded those columns from the final model.
+The leaked version looks excellent, but it is fake: `closure_request_logged` and `next_cycle_recharge_inr` are only known once the subscriber has effectively decided to leave. The honest model is the one without them.
 
-### Preprocessing
+#### Baseline and simple models
 
-I built one ColumnTransformer, fit on training rows only:
+All rows below are validation-set results.
 
-- Numeric columns: SimpleImputer(strategy="median") → StandardScaler
-- Categorical columns: SimpleImputer(strategy="most_frequent") → OneHotEncoder(handle_unknown="ignore")
-
-Results:
-- Output columns after transform: 31
-- Learned median age: 38.0
-- Scaler mean tenure: 22.65 vs full-data train mean 22.65 (they differ because the scaler only saw the 1,440 training rows)
-- Missing values after transform: 0 on train, validation, and test
-
-### Models I tried
-
-| Model | Accuracy | Precision | Recall | F1 (churn) | Train Accuracy |
-|---|---|---|---|---|---|
-| Majority-class baseline (always "stays") | 0.785 | — | — | 0.000 | — |
+| Model | Accuracy | Precision | Recall | F1 (churn) | Train accuracy |
+|---|---:|---:|---:|---:|---:|
+| Majority class (always "stays") | 0.785 | — | — | 0.000 | — |
 | LogisticRegression (max_iter=1000) | 0.833 | 0.646 | 0.495 | 0.560 | — |
-| DecisionTree (unrestricted) | — | — | — | ~0.46 | 1.000 |
-| RandomForest (n_estimators=100) | — | — | — | ~0.51 | 1.000 |
+| DecisionTree (unrestricted) | — | — | — | 0.459 | 1.000 |
+| RandomForest (default) | — | — | — | 0.514 | 1.000 |
 
-The decision tree gets 100% training accuracy but much lower validation F1 — classic overfitting. It memorises the training data instead of learning patterns that generalise.
+The unrestricted tree and the default forest both reach 100% training accuracy but much lower validation F1. They memorise the training rows instead of learning patterns that generalise.
 
-**Decision tree depth sweep:**
+#### Decision-tree depth sweep
 
-| Depth | Train Accuracy | Validation Churn F1 |
-|---|---|---|
+| Depth | Train accuracy | Validation churn F1 |
+|---:|---:|---:|
 | 1 | 0.815 | 0.434 |
 | 2 | 0.832 | 0.413 |
 | 3 | 0.839 | 0.408 |
@@ -237,78 +280,78 @@ The decision tree gets 100% training accuracy but much lower validation F1 — c
 | 9 | 0.944 | 0.468 |
 | 10 | 0.957 | 0.440 |
 
-Training accuracy keeps rising (0.815 → 0.957) while validation F1 peaks at depth 6 and then falls. That widening gap is exactly what overfitting looks like — a greedy tree keeps carving out tiny rules that only work on the training rows.
+Training accuracy rises all the way to 0.957, but validation F1 peaks at depth 6 and then falls. That widening gap is what overfitting looks like: deeper trees keep carving out rules that only fit the training rows.
 
-### Cross-validation tuning
+#### Cross-validation tuning
 
-I used 5-fold stratified cross-validation on training rows only, with GridSearchCV scoring="f1":
+I used `StratifiedKFold(n_splits=5, shuffle=True, random_state=42)` and `GridSearchCV(..., scoring="f1")` on the training rows only.
 
-| Model | Combinations | Fits | Best Parameters | Best Mean CV F1 | Std |
-|---|---|---|---|---|---|
+| Model | Combinations | Fits | Best parameters | Best mean CV F1 | Std |
+|---|---:|---:|---|---:|---:|
 | LogisticRegression | 5 | 25 | C=100 | 0.507 | 0.035 |
 | RandomForest | 45 | 225 | max_depth=8, max_features=5, n_estimators=100 | 0.439 | 0.061 |
 
-Logistic regression is more consistent across folds (lower std), which matters because the retention desk needs dependable risk rankings, not numbers that change every time you retrain.
+Logistic regression is more consistent across folds: its F1 standard deviation is 0.035 against 0.061 for the forest. That matters because the retention desk needs a stable ranking and a stable threshold each time the model is retrained; a model whose fold-to-fold score moves more is harder to trust operationally.
 
-### Picking the alert threshold by cost
+#### Choosing the alert threshold by cost
 
-Cost = 1,200 × missed churners + 300 × needless offers. I tried thresholds from 0.10 to 0.90 in steps of 0.05 on the validation probabilities:
+For each tuned model I took `predict_proba` on the validation set and tried every threshold from 0.10 to 0.90 in steps of 0.05. The cost of a threshold is 1,200 × missed churners + 300 × needless offers.
 
-| Model | Best Threshold | Validation Cost |
-|---|---|---|
-| LogisticRegression | 0.20 | INR 56,400 |
-| RandomForest | 0.30 | INR 53,100 |
+| Model | Best threshold | Missed churners | Needless offers | Validation cost |
+|---|---:|---:|---:|---:|
+| LogisticRegression | 0.20 | 19 | 112 | INR 56,400 |
+| RandomForest | 0.30 | 27 | 69 | INR 53,100 |
 
-I picked Random Forest because it had the lower validation cost. This threshold comes from my own validation curve — I didn't copy it from anywhere, didn't pick it from the test set, and didn't use the default 0.5.
+I selected the RandomForest because it had the lower validation cost. The threshold is not the default 0.5 and was not chosen on the test set.
 
-### Test-set evaluation (once, both models)
+#### Test-set evaluation
 
-**LogisticRegression @ threshold 0.20:**
-- TN=275, FP=102, FN=17, TP=86
-- Precision=0.457, Recall=0.835, F1=0.591, Cost=INR 51,000
+Both models were evaluated once on the test set with the thresholds chosen on validation.
 
-**RandomForest @ threshold 0.30:**
-- TN=310, FP=67, FN=29, TP=74
-- Precision=0.525, Recall=0.718, F1=0.607, Cost=INR 54,900
+**LogisticRegression @ 0.20:** TN=275, FP=102, FN=17, TP=86; precision 0.457, recall 0.835, F1 0.591, cost **INR 51,000**.
 
-**Reference policies:** doing nothing costs INR 123,600; offering everybody costs INR 113,100 (377 stayers × INR 300).
+**RandomForest @ 0.30:** TN=310, FP=67, FN=29, TP=74; precision 0.525, recall 0.718, F1 0.607, cost **INR 54,900**.
 
-**Selected model:** Random Forest (chosen by validation cost). Its cost is 44.4% of the no-action cost.
+The two reference policies are: doing nothing costs **INR 123,600** (103 churners × 1,200), and offering everybody costs **INR 113,100** (377 stayers × 300). The selected RandomForest's test cost is **44.4%** of the no-action cost. The three required bars pass: cost ≤ 60% of no-action (INR 74,160), recall ≥ 0.55 (0.718) and F1 ≥ 0.50 (0.607).
 
-**Bars check:** cost ≤ 60% of no-action (INR 74,160) ✓, recall ≥ 0.55 (0.718) ✓, F1 ≥ 0.50 (0.607) ✓.
+One honest note: the logistic regression happened to have a lower test cost (51,000) than the RandomForest (54,900). I still kept the RandomForest because it was selected on validation cost. Switching models after looking at the test result would make the test set part of model selection, which is exactly the leakage this part is trying to avoid. The test comparison is reported for both models, but the choice was made before the test set was touched.
 
-### What drives churn
+#### What drives churn
 
-**RandomForest top 5 features:**
+The RandomForest's five most important features:
+
 | Feature | Importance |
-|---|---|
-| support_calls_90d | ~0.20 |
-| recency_days | ~0.09 |
-| tenure_months | ~0.08 |
-| n_success_6m | ~0.08 |
-| hd_hours_per_week | ~0.07 |
+|---|---:|
+| support_calls_90d | 0.1961 |
+| recency_days | 0.0906 |
+| tenure_months | 0.0818 |
+| n_success_6m | 0.0786 |
+| hd_hours_per_week | 0.0668 |
 
-Support calls is the strongest predictor — subscribers who call support frequently are much more likely to churn.
+The tuned logistic regression's numeric coefficients are:
 
-**Logistic-regression coefficient signs:**
-- support_calls_90d: positive (~+1.07) — more support calls → higher churn risk
-- tenure_months: negative (~−0.51) — longer tenure → lower churn risk
-- n_failed_6m: positive (~+0.21) — more failed recharges → higher churn risk
+| Feature | Coefficient |
+|---|---:|
+| support_calls_90d | +1.075 |
+| tenure_months | −0.511 |
+| n_failed_6m | +0.211 |
 
-This all makes business sense.
+Support calls are the strongest signal in both models: more calls go with higher churn risk. Longer tenure goes with lower risk, and more failed recharges go with higher risk. The largest logistic coefficient overall was `auto_renew_Yes` at −1.324, meaning subscribers already on auto-renew are less likely to churn. These coefficients are on standardised numeric columns and one-hot categorical columns, so their magnitudes are not directly comparable across different kinds of feature; the signs and the forest importances are the safer reading.
 
-### Saving the model
+#### Saved artefacts
 
-I saved the full pipeline (preprocessing + model) to `outputs/churn_model.joblib` with joblib, then reloaded it and confirmed it gives identical predictions on the test set. Test scores went to `outputs/test_scores.csv` (480 rows: subscriber_id, churn_probability, churned).
+I saved the full selected pipeline (preprocessing plus model) to `outputs/churn_model.joblib` and reloaded it to confirm it reproduces the test probabilities exactly. `outputs/test_scores.csv` has 480 rows with columns `subscriber_id`, `churn_probability` and `churned`.
 
-## Part C — Segments, Spend Model and Revenue at Risk
+## Part C
 
-### K-means clustering
+### Segments, Spend Model and Revenue at Risk
 
-I used K-means on three features (tenure_months, hours_watched_per_week, monthly_recharge_inr), standardised first. I tried K = 2 to 8:
+#### K-means clustering
+
+I standardised `tenure_months`, `hours_watched_per_week` and `monthly_recharge_inr` with `StandardScaler`, then fitted `KMeans(n_clusters=K, n_init=10, random_state=42)` for every K from 2 to 8.
 
 | K | Inertia | Silhouette |
-|---|---|---|
+|---:|---:|---:|
 | 2 | 3,728.2 | 0.420 |
 | 3 | 2,813.0 | 0.346 |
 | 4 | 2,193.9 | 0.340 |
@@ -317,189 +360,236 @@ I used K-means on three features (tenure_months, hours_watched_per_week, monthly
 | 7 | 1,292.8 | 0.364 |
 | 8 | 1,191.4 | 0.336 |
 
-I picked K = 4. The elbow is around K = 4, the silhouette is reasonable, and the segments are easy to interpret. K = 8 always has lower inertia than K = 2 because more clusters always fit the training data better — that doesn't mean K = 8 is better. K = 2 has the best silhouette here, but two big blobs aren't very useful for the business. Neither number alone picks K; I used both plus business judgment.
+K=8 always has lower inertia than K=2 because more clusters can always fit the training data more closely; lower inertia is not automatically better. K=2 has the best silhouette here because two broad groups are well separated, but two groups are too coarse for a retention team that needs different actions. Neither number alone picks K. I chose **K=4** from the allowed {3, 4, 5}: the inertia drop from K=3 to K=4 (2,813.0 → 2,193.9) is the elbow, the silhouette is a reasonable 0.340, and four segments are easy to explain to the business.
 
-### Segment profiles (K = 4)
+#### Segment profiles and actions
 
-| Segment | Size | Avg Tenure | Avg Hrs/Wk | Avg Recharge | Churn Rate | Name |
-|---------|------|------------|------------|--------------|------------|------|
-| 0 | 593 | 23.6 | 7.1 | INR 301 | 22.4% | Low-Engagement |
-| 1 | 543 | 34.2 | 22.2 | INR 560 | 13.4% | Regular |
-| 2 | 480 | 34.2 | 33.6 | INR 942 | 10.6% | Premium |
-| 3 | 784 | 6.3 | 14.9 | INR 514 | 32.8% | At-Risk |
+| Segment | Size | Mean tenure (months) | Mean hours/week | Mean monthly recharge | Churn rate | Name | Recommended action |
+|---:|---:|---:|---:|---:|---:|---|---|
+| 0 | 593 | 23.6 | 7.1 | INR 301 | 22.4% | Low-Engagement | Low-cost re-engagement such as content tips or SMS; no expensive discount |
+| 1 | 543 | 34.2 | 22.2 | INR 560 | 13.4% | Regular | Offer a longer pack or an add-on bundle to lock in the habit |
+| 2 | 480 | 34.2 | 33.6 | INR 942 | 10.6% | Premium | Proactive premium care; hold the discount until risk rises |
+| 3 | 784 | 6.3 | 14.9 | INR 514 | 32.8% | At-Risk | Onboarding and auto-renew setup call, plus support follow-up |
 
-Segment 2 is "Premium" because it has the highest mean monthly recharge (INR 942). Segment 3 is "At-Risk" because it has the highest churn rate (33%) and the newest subscribers (mean tenure 6.3 months). Cluster numbers are just labels — they don't have any order.
+Segment 2 is **Premium** because it has the highest mean monthly recharge (INR 942). Segment 3 is **At-Risk** because it has the highest churn rate (32.8%) and the newest subscribers (mean tenure 6.3 months). Cluster numbers are only labels; they have no order and could be renumbered on another run.
 
-### New subscriber assignment (by hand)
+#### New subscriber assignment
 
-I tested assigning a new subscriber (tenure 4 months, 15 hrs/week, INR 520 recharge):
-- Scaled them with the fitted scaler
-- Computed Euclidean distance to every centroid
-- Nearest was At-Risk (segment 3) at distance ~0.15
+I assigned a new subscriber with tenure 4 months, 15 hours/week and INR 520 monthly recharge by hand. After scaling with the fitted scaler, the point was `[-1.2063, -0.3226, -0.1429]`. The Euclidean distances to the centroids were:
 
-`kmeans.predict` agreed. Cluster numbers are arbitrary labels — the check is that my hand computation matches `predict`.
+| Segment | Distance |
+|---|---:|
+| 3 (At-Risk) | 0.1529 |
+| 0 (Low-Engagement) | 1.7083 |
+| 1 (Regular) | 2.0937 |
+| 2 (Premium) | 3.1170 |
 
-Saved to `outputs/segments.csv` (2,400 rows).
+The nearest centroid is At-Risk at 0.1529, and `kmeans.predict` agrees. The check is that the hand calculation and `predict` match; the cluster number itself has no meaning.
 
-### Correlation between viewing features
+#### Collinearity
 
 | | hours | HD | sports | channels |
-|---|---|---|---|---|
+|---|---:|---:|---:|---:|
 | hours_watched_per_week | 1.000 | 0.979 | 0.947 | 0.938 |
 | hd_hours_per_week | 0.979 | 1.000 | 0.927 | 0.921 |
 | sports_hours_per_week | 0.947 | 0.927 | 1.000 | 0.891 |
 | channels_watched | 0.938 | 0.921 | 0.891 | 1.000 |
 
-Pairs with |correlation| > 0.9: hours–HD (0.979), hours–sports (0.947), hours–channels (0.938), HD–sports (0.927), HD–channels (0.921). These are all very high — someone who watches a lot also tends to watch a lot of HD, sports, and channels.
+The pairs above |0.9| are hours–HD 0.979, hours–sports 0.947, hours–channels 0.938, HD–sports 0.927 and HD–channels 0.921. Sports–channels is 0.891, just below the line. These features move together: a subscriber who watches a lot tends to watch more HD, more sports and more channels. That makes individual regression coefficients unstable, which is why the regularised models and the stability experiment matter.
 
-### Spend model (churned = 0 only)
+#### Spend model
 
-I used only subscribers who didn't churn (1,886 stayers) to predict `next_cycle_recharge_inr` from 7 features. Split 1,508 train / 378 test:
+I used only the 1,886 subscribers who stayed (`churned = 0`) and predicted `next_cycle_recharge_inr` from seven features: `monthly_recharge_inr`, `tenure_months`, `hours_watched_per_week`, `hd_hours_per_week`, `sports_hours_per_week`, `channels_watched` and `support_calls_90d`. The split was `train_test_split(test_size=0.2, random_state=42)`, giving **1,508 training rows and 378 test rows**. Each pipeline is `StandardScaler` followed by the model; Ridge and Lasso chose alpha with `GridSearchCV(cv=5, scoring="r2")` over `{0.001, 0.01, 0.1, 0.5, 1, 2, 3, 10, 30, 100}` on the training rows only.
 
-| Model | Best Alpha | CV R² | Test R² | Test MAE | Test RMSE |
-|---|---|---|---|---|---|
-| LinearRegression | — | — | ~0.993 | ~20 | ~25 |
-| Ridge | 0.01 | ~0.994 | ~0.993 | ~20 | ~25 |
-| Lasso | 0.1 | ~0.994 | ~0.993 | ~20 | ~25 |
+| Model | Best alpha | CV R² | Test R² | Test MAE | Test RMSE |
+|---|---:|---:|---:|---:|---:|
+| LinearRegression | — | — | 0.9930 | 20.16 | 24.70 |
+| Ridge | 0.01 | 0.9941 | 0.9930 | 20.16 | 24.70 |
+| Lasso | 0.1 | 0.9941 | 0.9930 | 20.11 | 24.65 |
 
-All three models predict recharge very well (test R² ~0.993).
+All three models predict next-cycle recharge very well on this data. The Lasso is slightly better on MAE and RMSE (20.11 / 24.65) and Ridge's best alpha is 0.01.
 
-**Lasso zero coefficients** (on standardised data): tenure_months, hours_watched_per_week, channels_watched. Lasso drops these because they're correlated with other features — the L1 penalty keeps the feature that adds unique information and zeros out the redundant ones.
+I have to be honest about that R²: the synthetic `next_cycle_recharge_inr` is generated from a near-deterministic function of the subscriber's monthly recharge, HD hours and sports hours, so a 0.993 test R² is much easier here than it would be on real spend data. It shows the pipeline works, not that real-world spend is this predictable.
 
-**Stability experiment:** I refit models on five 80% subsamples of the training data:
+#### Lasso and stability
 
-| Model | Std of hours_watched_per_week coefficient |
-|---|---|
-| LinearRegression | ~1.95 |
-| Ridge (alpha=30) | ~0.90 |
+Lasso's coefficients on standardised data are exactly zero for `tenure_months`, `hours_watched_per_week` and `channels_watched`. These features are correlated with `monthly_recharge_inr` and with each other. The L1 penalty can keep one representative feature and zero out a redundant one; it does not mean those features are useless to the business, only that they add no unique linear information once the others are present.
 
-Ridge is roughly twice as stable, showing that regularisation reduces how much coefficients change when you resample the data.
+For the stability experiment I refit a `StandardScaler + LinearRegression` pipeline and a `StandardScaler + Ridge(alpha=30)` pipeline on five random 80% subsamples of the training rows (`random_state = 0` to `4`) and looked at the coefficient of `hours_watched_per_week`:
 
-### Revenue at risk
+| Model | Population std of the coefficient (ddof=0) |
+|---|---:|
+| LinearRegression | 1.9451 |
+| Ridge (alpha=30) | 0.8955 |
 
-I computed `revenue_at_risk = churn_probability × predicted_next_recharge` for the 480 test subscribers. The top 15 went to `outputs/retention_priority.csv`. The sum of their revenue at risk is about INR 8,717, and 12 of the 15 actually churned (≥9 required).
+Ridge is about half as variable as plain linear regression. The individual linear coefficients ranged from −7.7364 to −1.7122 across the five subsamples, while the Ridge coefficients stayed around 13.0–15.6. With correlated features, a single coefficient is not a reliable measure of that feature's effect; regularisation makes the fitted model more stable, which is why Ridge is the safer choice here.
 
-Note: this list uses test subscribers whose outcome is already known, so it shows how the method works — it's not a forward-looking evaluation.
+#### Revenue at risk
 
-## Part D — Support Copilot: Prompts, Validation, Retrieval, Retention Briefs
+For every one of the 480 test subscribers, including those who left, I predicted next-cycle recharge with the best Ridge pipeline and computed:
 
-### Task 1 — Reliable LLM client (`src/llm_client.py`)
+`revenue_at_risk_inr = churn_probability × predicted_next_recharge_inr`
 
-I wrote `call_llm()` which:
-- Builds the Authorization header and request payload
-- Sends the request to `mock_llm` (offline, no API key)
-- Retries on 429 rate limits (up to 3 times with exponential backoff)
-- Raises clear errors for 400/401/404 without retrying
-- Notes when the output is truncated (finish_reason = "length")
+The 15 highest values are in `outputs/retention_priority.csv`. Their total revenue at risk is **INR 8,716.53**, and **12 of the 15 actually churned**. The brief's bar is at least 9 of 15, so this passes; the base rate in the test set is 21%. The top five are:
 
-There's also a live-mode switch (`LLM_MODE=live`) that reads the API key from the environment, but it's never called during the project — no key is hard-coded in the code.
+| subscriber_id | churn_probability | predicted_next_recharge_inr | revenue_at_risk_inr | segment_name | churned |
+|---|---:|---:|---:|---|---:|
+| TP00798 | 0.82 | 973.55 | 796.00 | Premium | 1 |
+| TP02346 | 0.73 | 1,012.06 | 735.79 | Premium | 1 |
+| TP02228 | 0.58 | 1,194.10 | 695.89 | Premium | 1 |
+| TP00923 | 0.53 | 1,298.76 | 690.81 | Premium | 1 |
+| TP00986 | 0.70 | 908.66 | 640.20 | At-Risk | 1 |
 
-Demonstrations I ran:
+This list is built from test-set subscribers whose outcome is already known, so it illustrates the method and is not a forward-looking evaluation.
 
-| # | What I tested | Result |
+## Part D
+
+### Support Copilot: Prompts, Validation, Retrieval, Retention Briefs
+
+#### Task 1 — reliable LLM client
+
+`src/llm_client.py` provides `call_llm(messages, temperature=0.0, max_tokens=300)`. It builds the `Authorization: Bearer …` and `Content-Type: application/json` headers and the payload with model `openai/gpt-4o-mini`. By default it calls `mock_llm.post(mock_llm.URL, headers=…, json=…)` and returns the assistant text only on HTTP 200. It retries only on 429, at most three times, waiting `0.05 × 2**n` seconds before retry n = 0, 1, 2. For 400, 401 and 404 it raises a clear error without retrying. It prints a note when `finish_reason` is `"length"`. Every function has a docstring.
+
+There is a live-mode switch: setting the environment variable `LLM_MODE=live` makes the same function use `requests.post` against the real endpoint in `mock_llm.URL`, with the key read from `LLM_API_KEY`. No key is hard-coded and no live call was made during this project; the switch exists so a real endpoint can be reached by configuration alone.
+
+The demonstrations, each after `mock_llm.reset()`:
+
+| # | Test | Result |
 |---|---|---|
-| 1 | Request with no Authorization header | 401 ✓ |
-| 2 | Request to a wrong URL | 404 ✓ |
-| 3 | Request with max_tokens=3 | finish_reason = "length" ✓ |
-| 4 | "What is my name?" with no context | "I do not know your name." ✓ |
-| 5 | Same question after saying "My name is Asha." | "Your name is Asha." ✓ |
-| 6 | 30 calls in a loop | 3 rate-limited responses recovered, 33 total calls ✓ |
+| a1 | Request with no Authorization header | HTTP 401, as expected |
+| a2 | Request to a wrong URL | HTTP 404, as expected |
+| b | Request with `max_tokens=3` | `finish_reason = "length"` |
+| c1 | "What is my name?" with no earlier turn | "I do not know your name." |
+| c2 | Same question after "My name is Asha." plus an assistant reply | "Your name is Asha." |
+| d | 30 simple calls in a loop | 3 rate-limited responses recovered, 33 calls to `post` in total |
 
-### Task 2 — Ticket classification (146 readable tickets)
+#### Task 2 — ticket classification
 
-I tried three different system prompts, resetting the mock before each run:
+I built the classifier with `ChatPromptTemplate.from_messages` and `prompt | my_function | StrOutputParser()`, where `my_function` converts the prompt value with `.to_messages()`, calls `call_llm` and returns the text. I dropped the four unreadable `...` tickets, leaving 146 readable tickets, and reset the mock before each of the three runs.
 
-| Prompt | Valid Labels | Correct | Accuracy | Rate Limits Recovered |
-|---|---|---|---|---|
-| Weak ("classify the ticket") | 0 / 146 | 0 | 0.00% | 18 |
-| Strong zero-shot ("respond with only the label") | 146 / 146 | 123 | 84.25% | 18 |
+| Prompt | Valid labels | Correct | Accuracy | Rate limits recovered |
+|---|---:|---:|---:|---:|
+| Weak ("TICKET CLASSIFIER. Classify the ticket.") | 0 / 146 | 0 | 0.00% | 18 |
+| Strong zero-shot | 146 / 146 | 123 | 84.25% | 18 |
 | Few-shot (13 labelled examples) | 146 / 146 | 142 | 97.26% | 18 |
 
-The weak prompt produces almost garbage — it barely returns valid labels at all. The zero-shot prompt is good, and few-shot is best because the examples show the model exactly what format to use.
+The weak prompt does not produce usable labels at all. The strong zero-shot prompt is good, and the few-shot prompt is best because the examples show the exact label format and the boundary between similar intents.
 
-**Four tickets few-shot gets wrong:** T0041, T0094, T0110, T0136. Each one mentions two intents at once (like cancellation + signal). To fix them properly, I'd use multi-label classification or add a "mixed" label with a second pass.
+The four tickets few-shot still gets wrong are:
 
-Chain-of-thought would be worth its extra token cost for complex multi-step reasoning tasks where the answer path matters. It's not needed here because the labels are keyword-discernible single-intent classifications.
+| Ticket | True category | Predicted |
+|---|---|---|
+| T0041 | plan_change | billing |
+| T0094 | cancellation | signal |
+| T0110 | signal | cancellation |
+| T0136 | signal | cancellation |
 
-Saved to `outputs/ticket_classification.csv`.
+T0041 says the last recharge went through fine and then asks to move to Premium; T0094 says "cancel" and "picture keeps freezing"; T0110 and T0136 say "I do not want to cancel" but mention a signal problem. Each one mentions two intents, so a single-label classifier has to choose one and sometimes chooses the wrong one. I would fix this with hierarchical or multi-label classification, or by adding a `mixed` label and a second pass that extracts both intents. Chain-of-thought prompting would be worth its extra token cost for complex multi-step reasoning where the path to the answer matters; it is not needed here because these labels are short, keyword-discernible single-intent decisions.
 
-### Task 3 — Validated structured extraction (150 tickets)
+`outputs/ticket_classification.csv` has columns `ticket_id`, `true_category`, `zero_shot` and `few_shot`.
 
-I defined a Pydantic model `TicketRecord` with:
-- `subscriber_id`: optional string
-- `category`: Literal[billing, signal, plan_change, cancellation, other]
-- `urgency`: integer constrained to 1–5
-- `wants_refund`: boolean
+#### Task 3 — validated structured extraction with retry
 
-**Pydantic demonstrations:**
-1. urgency = "3" (string) → auto-converted to int 3 ✓
-2. urgency = 9 → ValidationError: field=urgency, type=less_than_equal ✓
-3. category = "refund" → ValidationError: field=category, type=literal_error ✓
+The Pydantic model `TicketRecord` has `subscriber_id` (optional string), `category` (a `Literal` of billing, signal, plan_change, cancellation, other), `urgency` (`Field(ge=1, le=5)`) and `wants_refund` (boolean). The three hand-made demonstrations behaved as required:
 
-I built an extraction chain: system prompt with format instructions → human message with just the ticket text → `call_llm` → Pydantic parser. If parsing fails, I retry up to 2 times by appending the model's bad reply and a "VALIDATION ERROR:" message.
+1. `urgency="3"` was converted to the integer 3.
+2. `urgency=9` raised `ValidationError` with field `urgency` and error type `less_than_equal`.
+3. `category="refund"` raised `ValidationError` with field `category` and error type `literal_error`.
 
-**Results:**
-- 118 valid on first attempt
-- 28 valid after one retry
-- 4 manual_review (the four "..." unreadable tickets)
-- 32 first-attempt failures: 12 not-valid-JSON, 4 unreadable, 16 validation errors
-- 23 recovered rate limits
-- wants_refund=True among valid records: 31
-- Null subscriber_id among valid records: 75
+The extraction chain is a system message starting with `TICKET EXTRACTOR` and embedding `parser.get_format_instructions()` through the prompt's `partial` method, a human message that is exactly the ticket text, my `call_llm` function, and `PydanticOutputParser(pydantic_object=TicketRecord)`. On a parse failure I retry up to two times, each time appending the model's bad reply as an assistant message and a user message starting with `VALIDATION ERROR:` followed by the error text. A ticket that still fails is recorded as `manual_review` and does not crash the run.
 
-In production, manual_review tickets would go to a human agent.
+I processed all 150 tickets in file order after `mock_llm.reset()`:
 
-Saved to `outputs/ticket_extractions.jsonl`.
+- **118** valid on the first attempt.
+- **28** valid after one retry.
+- **4** manual_review (the four `...` unreadable tickets).
+- **32** first-attempt failures: 12 not-valid-JSON replies (chatty prose), 4 unreadable tickets, and 16 valid-JSON replies that broke the schema. Of the 16 schema failures, **6** had `urgency=7` and **10** had a category outside the allowed list.
+- **23** rate-limited responses recovered.
+- Among the 146 valid records, **31** have `wants_refund = true` and **75** have a null `subscriber_id`.
 
-### Task 4 — Retrieval-augmented policy assistant
+In production, `manual_review` tickets would go to a human agent rather than being dropped or guessed.
 
-**Chunking:** I split the five policy files into chunks of 400 characters with 60-character overlap (chunks start at positions 0, 340, 680, …). This gave 13 chunks total — cancellation 2, plan change 3, recharge and refund 3, retention offers 3, technical support 2.
+`outputs/ticket_extractions.jsonl` has one line per ticket with `ticket_id`, `status`, `attempts` and `record` (the serialised record, or null for manual_review).
 
-**Storage:** I used ChromaDB in-memory with cosine distance and the `all-MiniLM-L6-v2` embedding model through sentence-transformers. Similarity is reported as 1 − distance.
+#### Task 4 — retrieval-augmented policy assistant
 
-**Retrieval evaluation** on the 12 answerable questions:
-- Correct file in top-3: 12 / 12
-- Correct file in top-1: 12 / 12
-- Top-1 similarity for answerable questions: 0.334 – 0.637
-- Top-1 similarity for unanswerable questions: −0.047 – 0.304
-- Keyword baseline top-1 accuracy: 9 / 12
+**Chunking.** `chunk_text(text, size=400, overlap=60)` starts chunks at positions 0, 340, 680, … and uses a start only while `start + overlap < len(text)`. The five policy files produced **13** chunks: cancellation 2, plan change 3, recharge and refund 3, retention offers 3, technical support 2. The 200/30 version produced **25** chunks: cancellation 4, plan change 5, recharge and refund 6, retention offers 5, technical support 5.
 
-**Similarity rejection threshold:** 0.319 (midpoint between the highest unanswerable similarity 0.304 and the lowest answerable similarity 0.334). Questions below this threshold get the fallback: "I don't have enough information to answer that."
+**Storage.** I used an in-memory `chromadb.Client()`, a collection with cosine distance (`metadata={"hnsw:space": "cosine"}`) and `embedding_functions.SentenceTransformerEmbeddingFunction(model_name="all-MiniLM-L6-v2")`. Similarity is reported as `1 − distance`. Chunk ids are unique and each metadata entry has `source` and `chunk`.
 
-**Grounded vs ungrounded answers:** I ran all 16 questions with both a grounded prompt (uses only retrieved context) and an ungrounded prompt (no context). The grounded answers come from the policy documents; the ungrounded ones may confidently invent information.
+**Retrieval evaluation.** On the 12 answerable questions:
 
-**200/30 chunk comparison:**
-- 400/60 chunks: top-3 correct 12/12, top-1 correct 12/12
-- 200/30 chunks: top-3 correct 12/12, top-1 correct 12/12
+- Correct file in top-3: **12 / 12**.
+- Correct file in top-1: **12 / 12**.
+- Expected fact in the top-3 chunks: **12 / 12**.
+- Top-1 similarity range for answerable questions: **0.334 – 0.637**.
+- Top-1 similarity range for unanswerable questions: **−0.047 – 0.304**.
+- Keyword baseline top-1 accuracy: **9 / 12**.
 
-The unanswerable question closest to being mistaken for answerable is "Is international roaming available on the mobile app?" (similarity 0.304, just below the 0.319 threshold).
+The keyword baseline is the required lower-case word-overlap rule: count the words each policy file shares with the question, subtract `mock_llm.STOP`, and pick the file with the most shared words, with ties to the alphabetically first file. Meaning-based search beats it because the questions use different words from the policy text; for example, a question about a failed top-up and a refund does not need to repeat the exact policy wording for the embedding to find the refund section. The embedding model maps paraphrases such as "top-up" and "recharge" to nearby vectors, while the keyword baseline only counts exact word overlaps and misses those paraphrases.
 
-Saved to `outputs/rag_eval.csv`.
+**Rejection threshold.** The midpoint between the highest unanswerable similarity (0.304) and the lowest answerable similarity (0.334) is **0.319**. Questions below it get exactly `I don't have enough information to answer that.` without calling the model. The margin is thin — the window between the two ranges is only about 0.03 wide — so a different embedding build could move a borderline question. I would rather state that than pretend the threshold is robust.
 
-### Task 5 — Retention copilot
+The unanswerable question closest to being mistaken for answerable is **"Is international roaming available on the mobile app?"** at similarity 0.304, just below the 0.319 threshold. It shares the token "app" with the technical-support and cancellation text (for example "app issues" and "through the app"), which lifts its similarity above the other unanswerable questions, but none of the policy files mentions international roaming.
 
-I wrote `build_brief(subscriber_id)` in `src/copilot.py`. For each of the 15 priority subscribers:
+**Grounded versus ungrounded.** With the grounded prompt, **12 / 12** answerable answers contain the expected fact and **4 / 4** unanswerable questions get the exact fallback sentence. With the ungrounded prompt, all 16 questions receive the same confident invented answer: "As of my last update, this is usually processed within 3 working days and the fee is typically INR 500." That is the point of the grounding check.
 
-1. Reads tenure and failed recharges from the SQLite database (Part A)
-2. Re-scores churn probability with the saved model (Part B) and checks it matches the saved value to 4 decimal places
-3. Derives risk band: High ≥ 0.40, Medium ≥ 0.20, else Low
-4. Looks up the segment from Part C
-5. Retrieves the top 3 relevant policy chunks (Part D)
-6. Calls the RETENTION BRIEF prompt and validates the JSON output with Pydantic
-7. Retries validation failures up to 2 times
-8. Checks the recommendation is consistent with retention policy rules
+**Chunk-size comparison.** Rebuilding the collection at 200/30 gives 25 chunks. The correct *file* is still retrieved in the top 3 for 12/12 questions, but the expected *fact* is in the top-3 chunks for only **11 / 12**, and only **8 / 12** grounded answers contain it (the 400/60 build gets 12/12 and 12/12). Smaller chunks lose information because a 200-character window can cut a policy sentence in half: the retrieved chunk may mention the topic without the condition or the answer that makes it useful. The mock sometimes returns a fragment when a chunk boundary cuts a sentence, so I checked whether the expected fact was present rather than expecting a clean sentence.
 
-All 15 briefs pass Pydantic validation and consistency checks.
+`outputs/rag_eval.csv` has columns `question`, `expected_file`, `top1_source`, `top1_similarity`, `hit_at_3`, `grounded_answer` and `ungrounded_answer`.
 
-Saved to `outputs/retention_briefs.jsonl`.
+#### Task 5 — retention copilot
+
+`src/copilot.py` provides `build_brief(subscriber_id, collection=...)`. For each of the 15 subscribers in `outputs/retention_priority.csv` it:
+
+1. Reads `tenure_months` and the number of failed recharges from the Part A SQLite database. The SQL uses the same six-month window as `features.py` (2025-10-01 to 2026-03-31), and a SQL NULL sum becomes 0.
+2. Rebuilds the subscriber's full feature row with the shared `build_recharge_features()` from `src/features.py`, converts Python `None` values to `NaN`, and re-scores with the saved `outputs/churn_model.joblib`. It asserts that the re-scored probability and the value in `outputs/test_scores.csv` agree to four decimal places.
+3. Derives the risk band: High if the probability is at least 0.40, Medium if at least 0.20, otherwise Low.
+4. Reads the segment name from `outputs/segments.csv`.
+5. Retrieves the top 3 policy chunks with the query `retention offer for a {risk_band} risk subscriber with {tenure_months} months tenure and {n_failed} failed recharges`.
+6. Sends a system message starting with `RETENTION BRIEF` (reply with one JSON object only, use only the policy context) and a user message of exactly the form `FACTS:` followed by the five fact lines, a blank line, then `POLICY CONTEXT:` and the three chunks each preceded by `[<file name>]`. `tenure_months` and `failed_recharges_6m` are written as integers.
+7. Validates the reply with the Pydantic `RetentionBrief` model (`subscriber_id` string, `risk_band` a `Literal` of High/Medium/Low, `recommended_action` string, `policy_source` string). On a validation failure it retries up to two times, appending the rejected reply as an assistant message and a user message starting with `VALIDATION ERROR:` and repeating the facts and policy context. Repeating the facts inside that same user message matters because the supplied mock reads only the last user message.
+8. Checks consistency: the returned `subscriber_id` and `risk_band` must match the ones sent, `policy_source` must be one of the five real policy files, and the action must follow the retention rule. The returned dict also records `attempts` and `consistent`.
+
+**Results:** all **15 / 15** briefs are valid and consistent. The band split is **14 High / 1 Medium**; the one Medium is TP01548. TP01015 has a churn probability of 0.4021, just above the 0.40 cutoff, so it is High on this build; on another library build it could flip to Medium, which is why the counts are reported with the cutoff in mind.
+
+| Recommended action | Count |
+|---|---:|
+| Auto-renew setup call and 7-day grace extension | 4 |
+| Loyalty discount of 15 percent on the next three recharges | 4 |
+| Free add-on pack for 2 months | 6 |
+| No retention offer; keep monitoring | 1 |
+
+The rule I verified from the policy text is:
+
+| Condition (checked in this order) | Action |
+|---|---|
+| High risk and `failed_recharges_6m >= 3` | Auto-renew setup call and 7-day grace extension |
+| High risk and `tenure_months >= 12` (and fewer than 3 failed recharges) | Loyalty discount of 15 percent on the next three recharges |
+| High risk otherwise | Free add-on pack for 2 months |
+| Medium or Low risk | No retention offer; keep monitoring |
+
+The order matters: TP00798 has 13 months of tenure but also 3 failed recharges, so it gets the setup call rather than the loyalty discount. Every brief carries `retention_offers_policy.txt` as its source.
+
+`outputs/retention_briefs.jsonl` has one line per subscriber with the facts and the validated brief. The keys are `subscriber_id`, `risk_band`, `recommended_action`, `policy_source`, `segment`, `tenure_months`, `failed_recharges_6m`, `churn_probability`, `attempts` and `consistent`.
+
+**Retry evidence.** All 15 real briefs pass on the first attempt, so the retry path is not exercised by the normal run. I added `tests/test_copilot_retry.py`, which replaces `call_llm` with a stub that returns invalid JSON once and then a valid brief. The test asserts that the second attempt contains the rejected reply as an assistant message, a user message starting with `VALIDATION ERROR:` and the repeated facts/policy context, and that the final brief has `attempts = 2` and `consistent = True`. It passes:
+
+```
+Brief attempt 1 failed for TP00798: Invalid json output: this is not a JSON object ...
+Retry test passed: attempt 1 was rejected, attempt 2 sent the
+rejected reply plus VALIDATION ERROR and produced a valid brief.
+```
 
 ## Limitations and Next Steps
 
-1. **Offline mock LLM:** All LLM behaviour is simulated by `mock_llm.py` — I never called a real hosted model. The live-mode switch exists but is untested against a real endpoint.
-2. **Embedding model download:** Part D needs to download the all-MiniLM-L6-v2 model once (~90 MB with PyTorch). On machines where PyTorch 2.6+ can't be installed, Chroma's built-in ONNXMiniLM_L6_V2 works instead.
-3. **Single train/test split for spend model:** Part C's spend model uses one train/test split, not cross-validation, so results may vary with a different split.
-4. **Revenue at risk uses known outcomes:** The Part C priority list uses test subscribers whose churn outcome is already known, so it demonstrates the method rather than evaluating forward-looking performance.
-5. **No imputation in Part A:** Missing values (age, payment_mode) stay blank in the clean data and are handled inside Part B's pipeline after the split. This is correct but means the clean tables aren't immediately ready for direct analysis without imputation.
-6. **Grounded answers depend on threshold:** The similarity rejection threshold (0.319) is a heuristic midpoint. A question with similarity just above or below it could go either way.
+1. **The data is synthetic.** Every subscriber, recharge and ticket was generated by `generate_data.py`. The churn patterns are the generator's patterns, not real Tata Play behaviour, so the model scores show that the pipeline works, not that it would perform this well on real subscribers.
+2. **One snapshot and one split.** The churn label is a single April 2026 outcome observed from the 2026-03-31 snapshot. I used one stratified random split, not temporal validation. A real deployment would need rolling windows and out-of-time testing, because subscriber behaviour and the meaning of "churn" change over time.
+3. **The LLM is a deterministic mock.** `mock_llm.py` follows fixed rules; it is not a real language model. The prompt comparisons and the extraction counts are exact for this mock, but a real model would make different mistakes. The live-mode switch exists but was not exercised against a real endpoint.
+4. **The priority list uses known test outcomes.** Part C's top 15 are test subscribers whose churn outcome is already known. The list illustrates the ranking method; it is not a forward-looking evaluation of who will leave next month.
+5. **The retrieval threshold has a thin margin.** The gap between the highest unanswerable similarity (0.304) and the lowest answerable one (0.334) is only about 0.03. A different embedding build or a rephrased question could move a borderline case across the 0.319 threshold.
+6. **The spend model's R² is inflated by the synthetic target.** `next_cycle_recharge_inr` is generated from a near-deterministic function of monthly recharge, so the 0.993 test R² is much better than real spend prediction would be.
+7. **The churn model choice is not a guarantee.** The RandomForest was selected on validation cost, but the logistic regression had a lower test cost (51,000 versus 54,900). With only 480 test rows, that difference may not be stable; I did not switch after seeing the test result because that would make the test set part of model selection.
+8. **The segment names and actions are judgement calls.** K-means numbers are arbitrary labels, and the four names/actions are my business interpretation, not something the clustering proves. K=2 had the best silhouette; I chose K=4 because it gives the retention team four actionable groups.
 
-**Next steps:** wire up the live-mode switch to a real endpoint with an environment-variable API key; add cross-validation to the spend model; handle mixed-intent tickets with multi-label classification; turn the retention copilot into a simple batch runner or CLI.
+**Next steps:** add temporal validation and probability calibration; test the prompts against a real hosted model using the existing `LLM_MODE=live` switch; replace the single-label ticket classifier with a multi-label or hierarchical model and add a human review queue for `manual_review`; improve retrieval with section-aware chunks, reranking and a threshold calibrated on more questions; and run a controlled test of the retention offers so the INR 1,200 / INR 300 cost assumptions are replaced by measured effects.

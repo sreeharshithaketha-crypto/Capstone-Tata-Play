@@ -11,7 +11,6 @@ that no information from test rows can leak back into training.
 
 Run:  python src/part_a.py
 """
-import csv
 import os
 import re
 import sqlite3
@@ -22,8 +21,6 @@ RAW = os.path.join("data", "raw")
 CLEAN = os.path.join("data", "clean")
 DB = os.path.join("data", "tataplay.db")
 SQL_FILE = os.path.join("sql", "queries.sql")
-
-SNAP = "2026-03-31"   # observation window ends here
 
 # ---------------------------------------------------------------------------
 # 1. Load raw tables
@@ -115,10 +112,10 @@ print(f"Removed {subs_before - len(subs)} exact duplicate rows; {len(subs)} rema
 CITY_MAP = {
     "chennai": "Chennai", "madras": "Chennai",
     "mumbai": "Mumbai", "bombay": "Mumbai",
-    "bengaluru": "Bengaluru", "bangalore": "Bengaluru", "bengaluru ": "Bengaluru",
+    "bengaluru": "Bengaluru", "bangalore": "Bengaluru",
     "delhi": "Delhi", "new delhi": "Delhi",
     "hyderabad": "Hyderabad", "hyd": "Hyderabad",
-    "pune": "Pune", "PUNE": "Pune",
+    "pune": "Pune",
     "kolkata": "Kolkata", "calcutta": "Kolkata",
 }
 
@@ -130,7 +127,9 @@ def clean_city(v):
     return CITY_MAP.get(s, s)
 
 
+city_before = subs["city"].copy()
 subs["city"] = subs["city"].map(clean_city)
+n_city_changed = int((subs["city"] != city_before).sum())
 
 # Map auto_renew to Yes / No
 AUTO_MAP = {
@@ -146,13 +145,22 @@ def clean_auto(v):
     return AUTO_MAP.get(s, s)
 
 
+auto_before = subs["auto_renew"].copy()
 subs["auto_renew"] = subs["auto_renew"].map(clean_auto)
+n_auto_changed = int((subs["auto_renew"] != auto_before).sum())
 
 # Turn every age outside 10-100 into a missing value (blanks stay missing)
-subs["age"] = pd.to_numeric(subs["age"], errors="coerce")
+age_numeric = pd.to_numeric(subs["age"], errors="coerce")
+blank_age_after_dedupe = int(age_numeric.isna().sum())
+n_age_outside = int(((age_numeric < 10) | (age_numeric > 100)).sum())
+subs["age"] = age_numeric
 subs.loc[(subs["age"] < 10) | (subs["age"] > 100), "age"] = pd.NA
 
 # City counts after cleaning
+print(f"City values standardised: {n_city_changed}")
+print(f"auto_renew values standardised: {n_auto_changed}")
+print(f"Blank ages after duplicate removal: {blank_age_after_dedupe}")
+print(f"Age values outside 10-100 set to missing: {n_age_outside}")
 city_counts = subs["city"].value_counts()
 print("City counts after standardisation:")
 for c in ["Chennai", "Mumbai", "Bengaluru", "Delhi", "Hyderabad", "Pune", "Kolkata"]:
@@ -185,7 +193,10 @@ rech = rech[rech["subscriber_id"].isin(known_sids)]
 print(f"Removed {rech_before2 - len(rech)} orphan rows; {len(rech)} remain")
 
 # Lower-case status
-rech["status"] = rech["status"].astype(str).str.strip().str.lower()
+status_before = rech["status"].astype(str).str.strip()
+rech["status"] = status_before.str.lower()
+n_status_changed = int((rech["status"] != status_before).sum())
+print(f"Status values lower-cased: {n_status_changed}")
 
 # Convert amount_inr to numbers; rebuild text amounts from subscriber's monthly_recharge
 subs_price = subs.set_index("subscriber_id")["monthly_recharge_inr"]
@@ -215,6 +226,7 @@ print(f"Amounts rebuilt from subscriber monthly_recharge_inr: {amounts_rebuilt}"
 
 # Parse recharge_date as a date
 rech["recharge_date"] = pd.to_datetime(rech["recharge_date"]).dt.date
+print(f"Recharge dates parsed: {len(rech)} rows, 0 failures")
 
 status_counts = rech["status"].value_counts()
 print(f"status counts: success={int(status_counts.get('success', 0))}, "
@@ -270,7 +282,24 @@ conn = sqlite3.connect(DB)
 for i, q in enumerate(queries, 1):
     print(f"\n--- Q{i} ---")
     df_q = pd.read_sql_query(q, conn)
-    print(df_q.to_string(index=False))
+    if i == 1:
+        # Cross-check one Q1 row with a pandas groupby, as the brief asks.
+        merged = rech.merge(subs[["subscriber_id", "plan_id"]], on="subscriber_id")
+        merged = merged.merge(plans_raw, on="plan_id")
+        prem = merged[(merged["status"] == "success") & (merged["plan_name"] == "Premium")]
+        print(f"\nPandas check (Premium): total={prem['amount_inr'].sum():,.0f}, "
+              f"avg={prem['amount_inr'].mean():.2f}, "
+              f"subscribers={prem['subscriber_id'].nunique()}")
+    elif i == 3:
+        # Q3 returns every subscriber, so print a sample plus the summary the
+        # README reports instead of dumping 1,000+ rows into the terminal.
+        print(df_q.head(15).to_string(index=False))
+        print("\nRANK() = 1 rows per city:")
+        print(df_q[df_q["rnk"] == 1].groupby("city").size().to_string())
+        print("\nKolkata first four rows:")
+        print(df_q[df_q["city"] == "Kolkata"].head(4).to_string(index=False))
+    else:
+        print(df_q.to_string(index=False))
 conn.close()
 
 print("\nPart A complete.")

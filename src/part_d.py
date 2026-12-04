@@ -15,11 +15,11 @@ that combine everything from Parts A, B and C.
 
 Run:  python src/part_d.py
 """
-import csv
 import json
 import os
 import re
 import sys
+from collections import Counter
 
 import pandas as pd
 
@@ -272,6 +272,9 @@ def extract_fn(prompt_value):
     return call_llm(llm_msgs)
 
 
+extractor_chain = extractor_prompt | extract_fn | parser
+
+
 # Process all 150 tickets in file order after reset
 mock_llm.reset()
 reset_retry_count()
@@ -279,6 +282,7 @@ all_tickets = pd.read_csv(os.path.join(RAW, "tickets.csv"))
 
 extraction_results = []
 first_attempt_failures = {"not_json": 0, "unreadable": 0, "validation": 0}
+validation_fields = {"urgency": 0, "category": 0, "other": 0}
 retry_success = 0
 manual_review = 0
 wants_refund_true = 0
@@ -298,37 +302,54 @@ for _, row in all_tickets.iterrows():
 
     while attempts < 3:
         attempts += 1
-        role_map = {"human": "user", "ai": "assistant", "system": "system"}
-        msgs = [{"role": role_map.get(m.type, m.type), "content": m.content} for m in base_msgs]
-        if attempts > 1:
-            msgs.append({"role": "assistant", "content": last_bad_reply})
-            msgs.append({"role": "user", "content": f"VALIDATION ERROR: {last_error}"})
-
+        out = None
         try:
-            out = call_llm(msgs)
-            rec = TicketRecord.model_validate_json(out)
-            record = rec
+            if attempts == 1:
+                # The required chain: prompt | call_llm wrapper | parser.
+                record = extractor_chain.invoke({"ticket_text": ticket_text})
+            else:
+                role_map = {"human": "user", "ai": "assistant", "system": "system"}
+                msgs = [{"role": role_map.get(m.type, m.type), "content": m.content}
+                        for m in base_msgs]
+                msgs.append({"role": "assistant", "content": last_bad_reply})
+                msgs.append({"role": "user", "content": f"VALIDATION ERROR: {last_error}"})
+                out = call_llm(msgs)
+                record = parser.parse(out)
             status = "valid"
             break
         except Exception as e:
-            last_bad_reply = out if out is not None else ""
+            # PydanticOutputParser wraps the raw reply in llm_output. Keep it
+            # so the retry can show the model what it actually said.
+            if out is None:
+                out = getattr(e, "llm_output", None)
+            last_bad_reply = out or ""
             last_error = str(e)
             if attempts == 1:
                 if ticket_text.strip() in ("", "..."):
                     first_attempt_failures["unreadable"] += 1
                 else:
-                    err_type = ""
-                    if hasattr(e, "errors"):
-                        try:
-                            errs = e.errors()
-                            if errs:
-                                err_type = errs[0].get("type", "")
-                        except Exception:
-                            pass
+                    # Re-validate the raw text only to get the field-level
+                    # error details for the README breakdown. The chain above
+                    # is still what accepted or rejected the ticket.
+                    try:
+                        TicketRecord.model_validate_json(last_bad_reply)
+                        errs = []
+                    except Exception as inner:
+                        errs = inner.errors() if hasattr(inner, "errors") else []
+                    err_type = errs[0].get("type", "") if errs else ""
                     if "json" in err_type or "not valid JSON" in last_error or "Expecting value" in last_error:
                         first_attempt_failures["not_json"] += 1
                     else:
                         first_attempt_failures["validation"] += 1
+                        field = "other"
+                        if errs:
+                            loc = errs[0].get("loc", ())
+                            if loc:
+                                field = str(loc[0])
+                        if field in validation_fields:
+                            validation_fields[field] += 1
+                        else:
+                            validation_fields["other"] += 1
             if attempts == 3:
                 status = "manual_review"
                 manual_review += 1
@@ -365,6 +386,7 @@ with open(jsonl_path, "w") as f:
 
 print(f"\nExtraction results: {n_valid_first} valid on first attempt, {n_valid_retry} valid after one retry, {n_manual} manual_review")
 print(f"First-attempt failures: {total_first_fail} total ({first_attempt_failures['not_json']} not-valid-JSON, {first_attempt_failures['unreadable']} unreadable tickets, {first_attempt_failures['validation']} validation)")
+print(f"Validation failures by field: urgency={validation_fields['urgency']}, category={validation_fields['category']}, other={validation_fields['other']}")
 print(f"Recovered rate limits: {rate_limits_extraction}")
 print(f"wants_refund=True among valid records: {wants_refund_true}")
 print(f"Null subscriber_id among valid records: {null_subscriber_id}")
@@ -506,7 +528,7 @@ for _, row in unanswerable.iterrows():
     retrieved = retrieve(q, k=3)
     top1_sims_unanswerable.append(retrieved[0][1] if retrieved else 0.0)
 
-print(f"\nRetrieval evaluation (12 answerable questions):")
+print("\nRetrieval evaluation (12 answerable questions):")
 print(f"  Correct file in top-3: {correct_top3} / 12")
 print(f"  Correct file in top-1: {correct_top1} / 12")
 print(f"  Top-1 similarity range (answerable): {min(top1_sims_answerable):.3f} - {max(top1_sims_answerable):.3f}")
@@ -563,8 +585,6 @@ def answer(question, coll=collection, thr=threshold):
         "POLICY ASSISTANT. Answer the question using only the provided policy context. "
         "If the answer is not in the context, say you don't have enough information."
     )
-    user_msg = f"CONTEXT:\n{context}\nQUESTION:\n{question}"
-
     def answer_fn(prompt_value):
         msgs = prompt_value.to_messages()
         role_map = {"human": "user", "ai": "assistant", "system": "system"}
@@ -599,7 +619,6 @@ grounded_rate_limits = retry_count()
 def answer_ungrounded(question):
     """Answer without grounding — the model may confidently invent."""
     ungrounded_system = "POLICY ASSISTANT. Answer the question helpfully."
-    user_msg = f"QUESTION:\n{question}"
 
     def ungrounded_fn(prompt_value):
         msgs = prompt_value.to_messages()
@@ -630,27 +649,46 @@ for _, row in eval_df.iterrows():
 
 ungrounded_rate_limits = retry_count()
 
-# Save rag_eval.csv with 7 columns
+# Fact-level checks on the 400/60 build. File hits alone are not enough: the
+# brief asks whether the expected fact is actually present in the retrieved
+# chunks and in the grounded answer.
+fact_in_top3_400 = 0
+fact_in_answer_400 = 0
+fallback_count = 0
+for i, (_, row) in enumerate(eval_df.iterrows()):
+    if row["expected_file"] == "":
+        if grounded_answers[i] == "I don't have enough information to answer that.":
+            fallback_count += 1
+        continue
+    fact = str(row["expected_fact"])
+    retrieved = retrieve(row["question"], k=3)
+    if any(fact in text for _, _, text in retrieved):
+        fact_in_top3_400 += 1
+    if fact in grounded_answers[i]:
+        fact_in_answer_400 += 1
+
+print(f"  Expected fact in top-3 chunks: {fact_in_top3_400} / 12")
+print(f"  Grounded answers containing the expected fact: {fact_in_answer_400} / 12")
+print(f"  Unanswerable questions given the fallback: {fallback_count} / 4")
+print(f"  Ungrounded answers all identical: {len(set(ungrounded_answers)) == 1}")
+
+# Save rag_eval.csv with the seven columns the brief asks for.
 rag_rows = []
 for i, (_, row) in enumerate(eval_df.iterrows()):
     q = row["question"]
     exp_file = row["expected_file"]
-    exp_fact = row["expected_fact"]
     retrieved = retrieve(q, k=3)
     sources = [r[0] for r in retrieved]
-    top1_file = sources[0] if sources else ""
+    top1_source = sources[0] if sources else ""
     top1_sim = retrieved[0][1] if retrieved else 0.0
-    top3_ok = exp_file in sources if exp_file else None
     grounded_ans = grounded_answers[i] if i < len(grounded_answers) else ""
     ungrounded_ans = ungrounded_answers[i] if i < len(ungrounded_answers) else ""
     rag_rows.append({
         "question": q,
         "expected_file": exp_file,
-        "expected_fact": exp_fact,
-        "top1_file": top1_file,
+        "top1_source": top1_source,
         "top1_similarity": round(top1_sim, 4),
-        "top3_files": "; ".join(sources),
-        "correct_top3": top3_ok,
+        "hit_at_3": exp_file in sources if exp_file else None,
         "grounded_answer": grounded_ans,
         "ungrounded_answer": ungrounded_ans,
     })
@@ -659,27 +697,39 @@ rag_df.to_csv(os.path.join(OUT, "rag_eval.csv"), index=False)
 print(f"\nSaved {os.path.join(OUT, 'rag_eval.csv')} ({len(rag_df)} rows)")
 
 # 200/30 chunk comparison
-print(f"\n--- 200/30 chunk comparison ---")
+print("\n--- 200/30 chunk comparison ---")
 correct_top3_200 = 0
-correct_top1_200 = 0
+fact_in_top3_200 = 0
+fact_in_answer_200 = 0
+
+# Reset the mock so the answer calls in this comparison start from a known
+# state, the same way the classifier runs do.
+mock_llm.reset()
+reset_retry_count()
+
 for _, row in answerable.iterrows():
     q = row["question"]
-    exp_file = row["expected_file"]
+    fact = str(row["expected_fact"])
     retrieved = retrieve(q, k=3, coll=collection_200)
     sources = [r[0] for r in retrieved]
-    if exp_file in sources:
+    if row["expected_file"] in sources:
         correct_top3_200 += 1
-    if sources and sources[0] == exp_file:
-        correct_top1_200 += 1
-print(f"  400/60 chunks: top-3 correct {correct_top3}/12, top-1 correct {correct_top1}/12")
-print(f"  200/30 chunks: top-3 correct {correct_top3_200}/12, top-1 correct {correct_top1_200}/12")
+    if any(fact in text for _, _, text in retrieved):
+        fact_in_top3_200 += 1
+    if fact in answer(q, coll=collection_200):
+        fact_in_answer_200 += 1
+
+print(f"  400/60 chunks ({len(all_chunks)}): file in top-3 {correct_top3}/12, "
+      f"fact in top-3 {fact_in_top3_400}/12, grounded answer contains it {fact_in_answer_400}/12")
+print(f"  200/30 chunks ({len(all_chunks_200)}): file in top-3 {correct_top3_200}/12, "
+      f"fact in top-3 {fact_in_top3_200}/12, grounded answer contains it {fact_in_answer_200}/12")
 
 # Which unanswerable question comes closest to being answerable
 if top1_sims_unanswerable:
     max_sim_unans = max(top1_sims_unanswerable)
     idx_unans = top1_sims_unanswerable.index(max_sim_unans)
     closest_unans = unanswerable.iloc[idx_unans]["question"]
-    print(f"\n  Unanswerable question closest to being mistaken for answerable:")
+    print("\n  Unanswerable question closest to being mistaken for answerable:")
     print(f"    '{closest_unans}' (similarity {max_sim_unans:.3f}, threshold {threshold:.3f})")
 
 # ===========================================================================
@@ -727,6 +777,33 @@ for _, row in priority.iterrows():
           f"action={brief['recommended_action'][:60]}... source={brief['policy_source']}")
 
 print(f"\nConsistency checks: {consistency_pass} passed, {consistency_fail} failed")
+
+# Summarise the briefs for the README. These counts are what the brief asks
+# the README to report, so print them instead of leaving them to a separate
+# notebook calculation.
+band_counts = Counter(b["risk_band"] for b in briefs)
+source_counts = Counter(b["policy_source"] for b in briefs)
+action_counts = Counter()
+for b in briefs:
+    action = b["recommended_action"]
+    if "auto-renew setup call" in action:
+        action_counts["setup call"] += 1
+    elif "loyalty discount" in action:
+        action_counts["loyalty discount"] += 1
+    elif "free add-on pack" in action:
+        action_counts["add-on pack"] += 1
+    else:
+        action_counts["no offer"] += 1
+
+print(f"Valid briefs: {len(briefs)}/15")
+print(f"Copilot consistency flag: {sum(1 for b in briefs if b['consistent'])}/15")
+print(f"Risk bands: High={band_counts.get('High', 0)}, "
+      f"Medium={band_counts.get('Medium', 0)}, Low={band_counts.get('Low', 0)}")
+print(f"Actions: setup_call={action_counts.get('setup call', 0)}, "
+      f"loyalty_discount={action_counts.get('loyalty discount', 0)}, "
+      f"add_on_pack={action_counts.get('add-on pack', 0)}, "
+      f"no_offer={action_counts.get('no offer', 0)}")
+print(f"Policy sources: {dict(source_counts)}")
 
 briefs_path = os.path.join(OUT, "retention_briefs.jsonl")
 with open(briefs_path, "w") as f:
