@@ -311,28 +311,66 @@ def main():
     print(f"  Selected model (by validation cost): {selected_name}")
 
     # --------------------------------------------------------------- test-set evaluation (once)
-    print("\n--- TEST-SET EVALUATION (once, with chosen threshold) ---")
-    test_prob = selected_pipe.predict_proba(X_test)[:, 1]
-    test_pred = (test_prob >= selected_thr).astype(int)
+    print("\n--- TEST-SET EVALUATION (once, both models with their validation thresholds) ---")
 
-    tn = int(((y_test == 0) & (test_pred == 0)).sum())
-    fp = int(((y_test == 0) & (test_pred == 1)).sum())
-    fn = int(((y_test == 1) & (test_pred == 0)).sum())
-    tp = int(((y_test == 1) & (test_pred == 1)).sum())
-    prec, rec, f1, _ = precision_recall_fscore_support(y_test, test_pred, labels=[1], zero_division=0)
-    test_cost, _, _ = threshold_cost(y_test, test_prob, selected_thr)
+    # Evaluate Logistic Regression on test set
+    lr_test_prob = lr_grid.predict_proba(X_test)[:, 1]
+    lr_test_pred = (lr_test_prob >= lr_thr).astype(int)
+    lr_tn = int(((y_test == 0) & (lr_test_pred == 0)).sum())
+    lr_fp = int(((y_test == 0) & (lr_test_pred == 1)).sum())
+    lr_fn = int(((y_test == 1) & (lr_test_pred == 0)).sum())
+    lr_tp = int(((y_test == 1) & (lr_test_pred == 1)).sum())
+    lr_prec, lr_rec, lr_f1, _ = precision_recall_fscore_support(y_test, lr_test_pred, labels=[1], zero_division=0)
+    lr_test_cost, _, _ = threshold_cost(y_test, lr_test_prob, lr_thr)
+    print(f"\n  LogisticRegression @ threshold {lr_thr:.2f}:")
+    print(f"    TN={lr_tn} FP={lr_fp} FN={lr_fn} TP={lr_tp}")
+    print(f"    precision={float(lr_prec[0]):.3f} recall={float(lr_rec[0]):.3f} F1={float(lr_f1[0]):.3f} cost=INR {lr_test_cost:,}")
+
+    # Evaluate Random Forest on test set
+    rf_test_prob = rf_grid.predict_proba(X_test)[:, 1]
+    rf_test_pred = (rf_test_prob >= rf_thr).astype(int)
+    rf_tn = int(((y_test == 0) & (rf_test_pred == 0)).sum())
+    rf_fp = int(((y_test == 0) & (rf_test_pred == 1)).sum())
+    rf_fn = int(((y_test == 1) & (rf_test_pred == 0)).sum())
+    rf_tp = int(((y_test == 1) & (rf_test_pred == 1)).sum())
+    rf_prec, rf_rec, rf_f1, _ = precision_recall_fscore_support(y_test, rf_test_pred, labels=[1], zero_division=0)
+    rf_test_cost, _, _ = threshold_cost(y_test, rf_test_prob, rf_thr)
+    print(f"\n  RandomForest @ threshold {rf_thr:.2f}:")
+    print(f"    TN={rf_tn} FP={rf_fp} FN={rf_fn} TP={rf_tp}")
+    print(f"    precision={float(rf_prec[0]):.3f} recall={float(rf_rec[0]):.3f} F1={float(rf_f1[0]):.3f} cost=INR {rf_test_cost:,}")
+
+    # Select model using validation cost (not test result)
+    selected_name = "random_forest" if rf_cost <= lr_cost else "logistic_regression"
+    if selected_name == "random_forest":
+        selected_pipe = rf_grid
+        selected_thr = rf_thr
+        selected_test_prob = rf_test_prob
+        selected_test_pred = rf_test_pred
+        selected_test_cost = rf_test_cost
+        selected_tn, selected_fp, selected_fn, selected_tp = rf_tn, rf_fp, rf_fn, rf_tp
+        selected_prec, selected_rec, selected_f1 = rf_prec[0], rf_rec[0], rf_f1[0]
+    else:
+        selected_pipe = lr_grid
+        selected_thr = lr_thr
+        selected_test_prob = lr_test_prob
+        selected_test_pred = lr_test_pred
+        selected_test_cost = lr_test_cost
+        selected_tn, selected_fp, selected_fn, selected_tp = lr_tn, lr_fp, lr_fn, lr_tp
+        selected_prec, selected_rec, selected_f1 = lr_prec[0], lr_rec[0], lr_f1[0]
+    print(f"\n  Selected model (by validation cost): {selected_name}")
+
+    print(f"\n  Selected model ({selected_name}) threshold={selected_thr:.2f}")
+    print(f"  TN={selected_tn} FP={selected_fp} FN={selected_fn} TP={selected_tp}")
+    print(f"  precision={float(selected_prec):.3f} recall={float(selected_rec):.3f} F1={float(selected_f1):.3f} cost=INR {selected_test_cost:,}")
 
     n_test_churners = int(y_test.sum())
     cost_no_action = COST_MISS * n_test_churners
-    cost_offer_all = COST_OFFER * len(y_test)
-    print(f"  Selected model ({selected_name}) threshold={selected_thr:.2f}")
-    print(f"  TN={tn} FP={fp} FN={fn} TP={tp}")
-    print(f"  precision={prec[0]:.3f} recall={rec[0]:.3f} F1={f1[0]:.3f} cost=INR {test_cost:,}")
+    cost_offer_all = COST_OFFER * int((y_test == 0).sum())
     print(f"  Reference policies: no-action cost=INR {cost_no_action:,}; offer-everybody cost=INR {cost_offer_all:,}")
-    print(f"  Cost vs no-action: {100.0 * test_cost / cost_no_action:.1f}%")
+    print(f"  Cost vs no-action: {100.0 * selected_test_cost / cost_no_action:.1f}%")
 
-    bars_ok = (test_cost <= 0.60 * cost_no_action) and (rec[0] >= 0.55) and (f1[0] >= 0.50)
-    print(f"  Bars: cost<=60% no-action={test_cost <= 0.60*cost_no_action}, recall>=0.55={rec[0] >= 0.55}, F1>=0.50={f1[0] >= 0.50} -> {'PASS' if bars_ok else 'FAIL'}")
+    bars_ok = (selected_test_cost <= 0.60 * cost_no_action) and (float(selected_rec) >= 0.55) and (float(selected_f1) >= 0.50)
+    print(f"  Bars: cost<=60% no-action={selected_test_cost <= 0.60*cost_no_action}, recall>=0.55={float(selected_rec) >= 0.55}, F1>=0.50={float(selected_f1) >= 0.50} -> {'PASS' if bars_ok else 'FAIL'}")
 
     # --------------------------------------------------------------- feature importance + LR coefficients
     print("\n--- FEATURE IMPORTANCE / COEFFICIENTS ---")
@@ -364,13 +402,13 @@ def main():
     # Reload and confirm identical test predictions
     loaded = joblib.load(model_path)
     loaded_prob = loaded.predict_proba(X_test)[:, 1]
-    identical = np.allclose(test_prob, loaded_prob)
+    identical = np.allclose(selected_test_prob, loaded_prob)
     print(f"  Reloaded model reproduces test probabilities exactly: {identical}")
 
     # --------------------------------------------------------------- test scores CSV
     test_scores = pd.DataFrame({
         "subscriber_id": X_test.index.map(lambda i: subs.loc[i, "subscriber_id"]),
-        "churn_probability": test_prob,
+        "churn_probability": selected_test_prob,
         "churned": y_test.values,
     })
     scores_path = os.path.join(OUT, "test_scores.csv")
