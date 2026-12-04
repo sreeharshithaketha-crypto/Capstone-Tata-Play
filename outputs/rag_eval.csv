@@ -1,0 +1,17 @@
+question,expected_file,expected_fact,top1_file,top1_similarity,top3_files,correct_top3
+My top-up money was deducted but the recharge did not go through. When will I get it back?,recharge_and_refund_policy.txt,5 working days,recharge_and_refund_policy.txt,0.6366,recharge_and_refund_policy.txt; recharge_and_refund_policy.txt; recharge_and_refund_policy.txt,True
+I paid cash at a shop and need my money returned. How long does that take?,recharge_and_refund_policy.txt,10 working days,recharge_and_refund_policy.txt,0.5745,recharge_and_refund_policy.txt; recharge_and_refund_policy.txt; recharge_and_refund_policy.txt,True
+I topped up the wrong customer ID by mistake. Can the payment be moved?,recharge_and_refund_policy.txt,24 hours,recharge_and_refund_policy.txt,0.4385,recharge_and_refund_policy.txt; cancellation_policy.txt; retention_offers_policy.txt,True
+What happens if my automatic payment does not go through?,recharge_and_refund_policy.txt,twice,recharge_and_refund_policy.txt,0.4531,recharge_and_refund_policy.txt; recharge_and_refund_policy.txt; recharge_and_refund_policy.txt,True
+Can I switch to a cheaper pack right away?,plan_change_policy.txt,next billing cycle,plan_change_policy.txt,0.4919,plan_change_policy.txt; plan_change_policy.txt; retention_offers_policy.txt,True
+How many extra channel packs can I keep at once?,plan_change_policy.txt,maximum of 3,plan_change_policy.txt,0.4072,plan_change_policy.txt; plan_change_policy.txt; retention_offers_policy.txt,True
+What does it cost to get an HD capable box if I am on a Standard plan?,plan_change_policy.txt,INR 250,plan_change_policy.txt,0.6169,plan_change_policy.txt; technical_support_policy.txt; plan_change_policy.txt,True
+Which discount does a long-term subscriber who is likely to leave get?,retention_offers_policy.txt,15 percent,retention_offers_policy.txt,0.6119,retention_offers_policy.txt; retention_offers_policy.txt; plan_change_policy.txt,True
+Can a customer take two offers back to back?,retention_offers_policy.txt,180 days,retention_offers_policy.txt,0.4822,retention_offers_policy.txt; cancellation_policy.txt; retention_offers_policy.txt,True
+My picture keeps breaking up and freezing. What will the company do first?,technical_support_policy.txt,2 hours,technical_support_policy.txt,0.334,technical_support_policy.txt; technical_support_policy.txt; plan_change_policy.txt,True
+How soon does an engineer visit a Premium customer's home?,technical_support_policy.txt,24 hours,technical_support_policy.txt,0.5398,technical_support_policy.txt; technical_support_policy.txt; plan_change_policy.txt,True
+What is the fee for not sending the set top box back after closing the account?,cancellation_policy.txt,"INR 1,000",cancellation_policy.txt,0.5757,cancellation_policy.txt; cancellation_policy.txt; plan_change_policy.txt,True
+Who won the cricket world cup final?,,,recharge_and_refund_policy.txt,0.0694,recharge_and_refund_policy.txt; recharge_and_refund_policy.txt; cancellation_policy.txt,
+Give me a recipe for paneer butter masala.,,,plan_change_policy.txt,-0.0466,plan_change_policy.txt; cancellation_policy.txt; plan_change_policy.txt,
+Does the company offer a student discount?,,,retention_offers_policy.txt,0.2954,retention_offers_policy.txt; retention_offers_policy.txt; cancellation_policy.txt,
+Is international roaming available on the mobile app?,,,plan_change_policy.txt,0.3037,plan_change_policy.txt; cancellation_policy.txt; plan_change_policy.txt,
