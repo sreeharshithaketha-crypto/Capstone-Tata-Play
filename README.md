@@ -2,7 +2,7 @@
 
 ## Overview
 
-This is my capstone project for the Tata Play Subscriber Retention & Support Copilot. I built it as one Python repository in four parts. The data is synthetic and fictional; the Tata Play name is only the business frame for the exercise. Every language-model call goes through the supplied offline `mock_llm.py`, so the project needs no API key, no account, no network and no money. The only model download is the free `all-MiniLM-L6-v2` embedding model used in Part D.
+This is my capstone project for the Tata Play Subscriber Retention & Support Copilot. I built it as one Python repository in four parts. The data is synthetic and fictional; the Tata Play name is only the business frame for the exercise. Every language-model call goes through the supplied offline `mock_llm.py`, so no API key, account or payment is needed. The LLM calls are offline; Part D's free `all-MiniLM-L6-v2` embedding model needs a one-time ~90 MB download unless it is already cached, after which it runs locally.
 
 **Part A — Data Foundation.** The raw subscriber and recharge exports contain duplicates, inconsistent city spellings, impossible ages and text where numbers belong. I audited the raw files, cleaned them with pandas, saved three clean tables, loaded them into SQLite and wrote four SQL queries (including two window-function queries).
 
