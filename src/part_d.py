@@ -8,7 +8,7 @@ priority list (Part C). Produces:
   outputs/retention_briefs.jsonl
 
 This part is the language-model side, all running through mock_llm.py (offline,
-no API key). There are four pieces: a reliable LLM client, ticket classification
+no API key). There are five pieces: a reliable LLM client, ticket classification
 with three different prompts, validated ticket extraction with retry, a
 retrieval-augmented policy assistant over ChromaDB, and finally retention briefs
 that combine everything from Parts A, B and C.
@@ -766,7 +766,7 @@ for _, row in priority.iterrows():
     else:
         expected = "No retention offer applies"
 
-    ok = (expected in action) if expected else True
+    ok = ((expected in action) if expected else True) and brief.get("consistent", False)
     if ok:
         consistency_pass += 1
     else:

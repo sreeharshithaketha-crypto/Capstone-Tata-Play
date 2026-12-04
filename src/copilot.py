@@ -25,7 +25,7 @@ import sys
 import joblib
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from typing import Literal
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import PydanticOutputParser
@@ -42,16 +42,6 @@ MODEL_PATH = os.path.join(OUT, "churn_model.joblib")
 SEGMENTS_PATH = os.path.join(OUT, "segments.csv")
 TEST_SCORES_PATH = os.path.join(OUT, "test_scores.csv")
 
-# Pydantic model for retention brief validation
-class RetentionBrief(BaseModel):
-    subscriber_id: str
-    risk_band: Literal["Low", "Medium", "High"]
-    recommended_action: str
-    policy_source: str
-
-
-brief_parser = PydanticOutputParser(pydantic_object=RetentionBrief)
-
 # Valid policy file names
 VALID_POLICY_FILES = {
     "recharge_and_refund_policy.txt",
@@ -60,6 +50,27 @@ VALID_POLICY_FILES = {
     "technical_support_policy.txt",
     "cancellation_policy.txt",
 }
+
+
+# Pydantic model for retention brief validation
+class RetentionBrief(BaseModel):
+    subscriber_id: str
+    risk_band: Literal["Low", "Medium", "High"]
+    recommended_action: str
+    policy_source: str
+
+    @field_validator("policy_source")
+    @classmethod
+    def policy_source_must_be_real_file(cls, value):
+        """Reject placeholder sources or filenames that are not real policies."""
+        if value not in VALID_POLICY_FILES:
+            raise ValueError(
+                f"policy_source {value!r} is not one of {sorted(VALID_POLICY_FILES)}"
+            )
+        return value
+
+
+brief_parser = PydanticOutputParser(pydantic_object=RetentionBrief)
 
 # Expected policy actions per risk band / situation
 EXPECTED_ACTIONS = {
