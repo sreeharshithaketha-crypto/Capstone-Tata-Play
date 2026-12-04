@@ -573,7 +573,7 @@ def answer(question, coll=collection, thr=threshold):
 
     answer_prompt = ChatPromptTemplate.from_messages([
         ("system", grounded_system),
-        ("human", "{context}\n\nQUESTION:\n{question}"),
+        ("human", "CONTEXT:\n{context}\n\nQUESTION:\n{question}"),
     ])
     answer_chain = answer_prompt | answer_fn | StrOutputParser()
 
