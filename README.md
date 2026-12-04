@@ -135,6 +135,8 @@ The final city counts are Mumbai 524, Delhi 436, Chennai 391, Bengaluru 386, Hyd
 - `data/clean/plans.csv` — 6 rows, copied unchanged.
 - `data/tataplay.db` — SQLite database with tables `subscribers`, `recharges` and `plans`.
 
+I kept the clean tables as CSVs for inspection and also loaded them into one local SQLite file. SQLite needs no server; it lets Part A run window-function SQL, and it gives Part B and Part D one consistent database for recharge history while still allowing Part C to read the clean subscriber CSV.
+
 #### SQL query results
 
 The four queries are in `sql/queries.sql`. Q1 uses only successful recharges.
@@ -303,6 +305,8 @@ For each tuned model I took `predict_proba` on the validation set and tried ever
 | RandomForest | 0.30 | 27 | 69 | INR 53,100 |
 
 I selected the RandomForest because it had the lower validation cost. The threshold is not the default 0.5 and was not chosen on the test set.
+
+I compared a linear model and a tree ensemble because they make different assumptions: logistic regression fits a linear decision boundary on transformed inputs, while a random forest can capture nonlinearities and interactions. Both were tuned on the same folds and scored with the same cost formula, so the choice was not a guess. On the confusion matrix, a false negative is a churner the retention desk would not contact; a false positive is a subscriber who would have stayed but receives an unnecessary offer. That is why the costs are 1,200 versus 300 and why F1 alone is not the selection rule.
 
 #### Test-set evaluation
 
@@ -572,6 +576,8 @@ The rule I verified from the policy text is:
 The order matters: TP00798 has 13 months of tenure but also 3 failed recharges, so it gets the setup call rather than the loyalty discount. Every brief carries `retention_offers_policy.txt` as its source.
 
 `outputs/retention_briefs.jsonl` has one line per subscriber with the facts and the validated brief. The keys are `subscriber_id`, `risk_band`, `recommended_action`, `policy_source`, `segment`, `tenure_months`, `failed_recharges_6m`, `churn_probability`, `attempts` and `consistent`.
+
+**Why the validation matters.** A fluent model reply is not enough on its own. The extraction side checks the JSON shape with Pydantic and retries up to two times with the validation error; the RAG side checks a similarity threshold before calling the model and returns the exact fallback for unanswerable questions; the retention side checks that the source is a real policy file, the risk band matches the re-scored probability, and the action follows the retention rule. I checked the saved CSV/JSONL outputs rather than relying on fluent text.
 
 **Retry evidence.** All 15 real briefs pass on the first attempt, so the retry path is not exercised by the normal run. I added `tests/test_copilot_retry.py`, which replaces `call_llm` with a stub that returns invalid JSON once and then a valid brief. The test asserts that the second attempt contains the rejected reply as an assistant message, a user message starting with `VALIDATION ERROR:` and the repeated facts/policy context, and that the final brief has `attempts = 2` and `consistent = True`. It passes:
 
