@@ -175,7 +175,7 @@ def _expected_action(risk_band, tenure, n_failed):
     return EXPECTED_ACTIONS[("other", "any")]
 
 
-def _check_consistency(brief, subscriber_id, probability, tenure, n_failed):
+def _check_consistency(brief, subscriber_id, probability, tenure, n_failed, retrieved_sources=None):
     """Check the validated brief against the facts and the policy rule.
 
     Returns a list of problems (empty means every check passed).
@@ -200,6 +200,13 @@ def _check_consistency(brief, subscriber_id, probability, tenure, n_failed):
     if brief.policy_source not in VALID_POLICY_FILES:
         problems.append(
             f"policy_source '{brief.policy_source}' is not a real policy file"
+        )
+    # 3b. ...and it must be one of the policy chunks actually retrieved for
+    # this subscriber (a real file that was not retrieved is not grounded).
+    if retrieved_sources is not None and brief.policy_source not in retrieved_sources:
+        problems.append(
+            f"policy_source '{brief.policy_source}' was not among the retrieved "
+            f"top-3 chunks {sorted(set(retrieved_sources))}"
         )
 
     # 4. The recommended action must follow the retention policy rule.
@@ -330,7 +337,8 @@ def build_brief(subscriber_id, collection=None):
 
     # (vii) Consistency checks
     problems = _check_consistency(
-        brief, subscriber_id, prob_from_file, tenure, n_failed
+        brief, subscriber_id, prob_from_file, tenure, n_failed,
+        retrieved_sources=sources,
     )
     if problems:
         print(f"  Consistency warnings for {subscriber_id}:")
