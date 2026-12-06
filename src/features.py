@@ -46,7 +46,7 @@ def build_recharge_features(db_path, subscribers_df):
             SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS n_failed_6m,
             MAX(CASE WHEN status = 'success' THEN recharge_date END) AS last_success
         FROM recharges
-        WHERE recharge_date >= date('2026-03-31', '-6 months')
+        WHERE recharge_date >= '2025-10-01'
           AND recharge_date <= '2026-03-31'
         GROUP BY subscriber_id
     """

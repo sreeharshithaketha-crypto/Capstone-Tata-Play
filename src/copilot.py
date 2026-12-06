@@ -98,7 +98,7 @@ def _load_subscriber_row(subscriber_id):
         SELECT SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS n_failed_6m
         FROM recharges
         WHERE subscriber_id = ?
-          AND recharge_date >= date('2026-03-31', '-6 months')
+          AND recharge_date >= '2025-10-01'
           AND recharge_date <= '2026-03-31'
         """,
         conn,

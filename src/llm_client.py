@@ -106,8 +106,10 @@ def call_llm(messages, temperature=0.0, max_tokens=300):
             continue
 
         # Non-retryable: 400, 401, 404, or 429 after exhausting retries
-        body = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
-        msg = body.get("error", {}).get("message", str(resp.status_code))
+        try:
+            msg = resp.json().get("error", {}).get("message", str(resp.status_code))
+        except Exception:
+            msg = str(resp.status_code)
         raise RuntimeError(
             f"LLM request failed with HTTP {resp.status_code}: {msg}"
         )
